@@ -1,0 +1,63 @@
+# All config comes from .env (copy .env.example). Run everything through compose:
+#   docker compose up -d --wait db
+#   docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+name: sieve
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: sieve-db
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ocr:
+    build: ./ocr
+    container_name: sieve-ocr
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${OCR_PORT}:8090"
+    volumes:
+      - ocrmodels:/root/.paddlex        # model weights are downloaded once
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8090/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  api:
+    build: .
+    container_name: sieve-api
+    restart: unless-stopped
+    network_mode: host            # reaches db, ocr and llama-server on localhost
+    env_file: .env
+    environment:
+      SOURCE_HOST_DIR: ${CV_SOURCE_DIR}   # lets a pasted host path be translated to the mount
+    volumes:
+      - ${CV_SOURCE_DIR}:/sources:ro   # real CV folder on the host, read-only
+    command: ["sh", "-c", "uvicorn sieve.api:app --host 127.0.0.1 --port $${API_PORT}"]
+    depends_on:
+      db: {condition: service_healthy}
+
+  web:
+    build: ./web
+    container_name: sieve-web
+    restart: unless-stopped
+    network_mode: host            # nginx proxies /api to the api service on localhost
+    env_file: .env
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  ocrmodels:

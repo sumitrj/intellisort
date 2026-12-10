@@ -1,0 +1,273 @@
+erDiagram
+  candidate ||--o{ application : "candidate_id"
+  role ||--o{ application : "role_id"
+  app_user |o--o{ audit_event : "user_id"
+  candidate ||--o{ candidate_version : "candidate_id"
+  candidate |o--o{ candidate_version : "merged_into"
+  stage_run ||--o{ cluster : "stage_run_id"
+  application ||--o{ cluster_member : "application_id"
+  cluster ||--o{ cluster_member : "cluster_id"
+  candidate ||--o{ document : "candidate_id"
+  document_version ||--o{ document_embedding : "document_version_id"
+  document ||--o{ document_version : "document_id"
+  source_batch ||--o{ document_version : "batch_id"
+  app_user |o--o{ email_version : "approved_by"
+  application ||--o{ email_version : "application_id"
+  run_item |o--o{ email_version : "run_item_id"
+  app_user |o--o{ flag : "resolved_by"
+  run_item ||--o{ flag : "run_item_id"
+  app_user ||--o{ jd_version : "created_by"
+  role ||--o{ jd_version : "role_id"
+  lens_version ||--o{ lens_parameter : "lens_version_id"
+  parameter_version ||--o{ lens_parameter : "parameter_version_id"
+  lens_version ||--o{ lens_review_rule : "lens_version_id"
+  review_rule_version ||--o{ lens_review_rule : "review_rule_version_id"
+  lens_version ||--o{ lens_rule : "lens_version_id"
+  priority_rule_version ||--o{ lens_rule : "rule_version_id"
+  jd_version ||--o{ lens_version : "jd_version_id"
+  message_prompt_version ||--o{ lens_version : "prompt_version_id"
+  role ||--o{ lens_version : "role_id"
+  message_prompt ||--o{ message_prompt_version : "prompt_id"
+  application ||--o{ outbox : "application_id"
+  email_version ||--o{ outbox : "email_version_id"
+  app_user ||--o{ override : "by_user"
+  result ||--o{ override : "result_id"
+  parameter ||--o{ parameter_version : "parameter_id"
+  priority_rule ||--o{ priority_rule_version : "rule_id"
+  document_version |o--o{ result : "document_version_id"
+  parameter_version |o--o{ result : "parameter_version_id"
+  run_item ||--o{ result : "run_item_id"
+  review_rule ||--o{ review_rule_version : "review_rule_id"
+  app_user ||--o{ role : "owner_id"
+  lens_version |o--o{ role : "current_lens_id"
+  application |o--o{ run_item : "application_id"
+  stage_run ||--o{ run_item : "stage_run_id"
+  role ||--o{ source_batch : "role_id"
+  lens_version ||--o{ stage_run : "lens_version_id"
+  app_user {
+    uuid id PK
+    text email 
+    text name 
+    user_role role 
+  }
+  application {
+    uuid id PK
+    uuid candidate_id FK
+    uuid role_id FK
+    app_status status 
+  }
+  audit_event {
+    uuid id PK
+    uuid user_id FK
+    text action 
+    text entity 
+    uuid entity_id 
+    uuid ai_output_ref 
+    jsonb detail 
+    timestamp_with_time_zone at 
+  }
+  candidate {
+    uuid id PK
+    integer current_version 
+    timestamp_with_time_zone last_activity_at 
+  }
+  candidate_version {
+    uuid id PK
+    uuid candidate_id FK
+    integer version 
+    text name 
+    text email 
+    text phone 
+    uuid merged_into FK
+    timestamp_with_time_zone created_at 
+  }
+  cluster {
+    uuid id PK
+    uuid stage_run_id FK
+    text label 
+    text description 
+    real x 
+    real y 
+  }
+  cluster_member {
+    uuid cluster_id PK,FK
+    uuid application_id PK,FK
+    real x 
+    real y 
+    text fit_tier 
+  }
+  document {
+    uuid id PK
+    uuid candidate_id FK
+    integer current_version 
+  }
+  document_embedding {
+    uuid document_version_id PK,FK
+    vector_1024 embedding 
+  }
+  document_version {
+    uuid id PK
+    uuid document_id FK
+    uuid batch_id FK
+    integer version 
+    text filepath 
+    text file_hash 
+    text markdown 
+    timestamp_with_time_zone created_at 
+  }
+  email_version {
+    uuid id PK
+    uuid application_id FK
+    uuid run_item_id FK
+    integer version 
+    text subject 
+    text body 
+    check_state check_state 
+    uuid approved_by FK
+  }
+  flag {
+    uuid id PK
+    uuid run_item_id FK
+    text reason 
+    uuid resolved_by FK
+  }
+  jd_version {
+    uuid id PK
+    uuid role_id FK
+    integer version 
+    text body 
+    uuid created_by FK
+    timestamp_with_time_zone created_at 
+  }
+  lens_parameter {
+    uuid lens_version_id PK,FK
+    uuid parameter_version_id PK,FK
+    integer group_no 
+  }
+  lens_review_rule {
+    uuid lens_version_id PK,FK
+    uuid review_rule_version_id PK,FK
+  }
+  lens_rule {
+    uuid lens_version_id PK,FK
+    uuid rule_version_id PK,FK
+    integer position 
+  }
+  lens_version {
+    uuid id PK
+    uuid role_id FK
+    integer version 
+    uuid jd_version_id FK
+    uuid prompt_version_id FK
+    integer max_params_per_call 
+    timestamp_with_time_zone frozen_at 
+  }
+  message_prompt {
+    uuid id PK
+    integer current_version 
+  }
+  message_prompt_version {
+    uuid id PK
+    uuid prompt_id FK
+    integer version 
+    text template 
+    jsonb examples 
+    timestamp_with_time_zone created_at 
+  }
+  outbox {
+    uuid id PK
+    uuid email_version_id FK
+    uuid application_id FK
+    text graph_msg_id 
+    outbox_status status 
+    timestamp_with_time_zone sent_at 
+  }
+  override {
+    uuid id PK
+    uuid result_id FK
+    uuid by_user FK
+    override_action action 
+    jsonb value 
+    timestamp_with_time_zone at 
+  }
+  parameter {
+    uuid id PK
+    text key 
+    integer current_version 
+  }
+  parameter_version {
+    uuid id PK
+    uuid parameter_id FK
+    integer version 
+    text name 
+    text description 
+    jsonb examples 
+    text type 
+    text extraction_hint 
+    timestamp_with_time_zone created_at 
+  }
+  priority_rule {
+    uuid id PK
+    integer current_version 
+  }
+  priority_rule_version {
+    uuid id PK
+    uuid rule_id FK
+    integer version 
+    rule_kind kind 
+    jsonb condition 
+    jsonb effect 
+    timestamp_with_time_zone created_at 
+  }
+  result {
+    uuid id PK
+    uuid run_item_id FK
+    uuid parameter_version_id FK
+    uuid document_version_id FK
+    result_kind kind 
+    jsonb value 
+    text evidence_quote 
+    text inputs_hash 
+    boolean stale 
+  }
+  review_rule {
+    uuid id PK
+    integer current_version 
+  }
+  review_rule_version {
+    uuid id PK
+    uuid review_rule_id FK
+    integer version 
+    text check_text 
+    severity severity 
+    timestamp_with_time_zone created_at 
+  }
+  role {
+    uuid id PK
+    text title 
+    uuid owner_id FK
+    uuid current_lens_id FK
+    timestamp_with_time_zone created_at 
+  }
+  run_item {
+    uuid id PK
+    uuid stage_run_id FK
+    uuid application_id FK
+    text inputs_hash 
+    item_state state 
+    integer attempts 
+  }
+  source_batch {
+    uuid id PK
+    uuid role_id FK
+    text folder_link 
+    timestamp_with_time_zone scanned_at 
+    batch_state state 
+  }
+  stage_run {
+    uuid id PK
+    uuid lens_version_id FK
+    stage_name stage 
+    run_state state 
+    timestamp_with_time_zone started_at 
+  }

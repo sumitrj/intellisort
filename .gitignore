@@ -1,0 +1,17 @@
+# secrets and local config
+.env
+
+# personal data: the real CV folder and anything generated from it
+data/
+
+# dependencies and build output
+.venv/
+web/node_modules/
+web/dist/
+
+# caches
+__pycache__/
+*.pyc
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
