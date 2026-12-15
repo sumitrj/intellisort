@@ -71,6 +71,8 @@ export const api = {
   exportUrl: (tid: string, format: "xlsx" | "csv", sheet: "leaderboard" | "duels" = "leaderboard") => `${BASE}/tournaments/${tid}/export?format=${format}&sheet=${sheet}`,
   playDuel: (tid: string, a: string, b: string) => call<{ id: string }>("POST", `/tournaments/${tid}/headtohead/play`, { a, b }),
   sanity: (tid: string) => call<SanityCheck[]>("GET", `/tournaments/${tid}/sanity`),
+  schedulePreview: (id: string, body: SchedBody) => call<SchedulePlan>("POST", `/positions/${id}/schedule/preview`, body),
+  startSchedule: (id: string, body: SchedBody & { name?: string | null }) => call<{ id: string }>("POST", `/positions/${id}/schedule`, body),
   freeze: (id: string) => call<{ version: number }>("POST", `/positions/${id}/freeze`),
 };
 
@@ -175,7 +177,7 @@ export type GradeRow = {
 };
 export type Results = {
   tournament: { id: string; name: string; kind: string; criteria: string; status: string; winner: string | null; entrants: { application_id: string; name: string; seed: number; rank: number | null; tier: string | null }[] };
-  rows: GradeRow[]; duel_count: number; categories: { name: string; weight: number }[]; met: [string, string][]; grades: { grade: string; meaning: string }[];
+  certificate: { neighbour_pairs: number; confirmed: number; disputed: number; open: number; sorted_proven: boolean } | null; rows: GradeRow[]; duel_count: number; categories: { name: string; weight: number }[]; met: [string, string][]; grades: { grade: string; meaning: string }[];
 };
 export type H2HDuel = {
   match_id: string; label: string; a_total: number; b_total: number; margin: number; winner: string | null;
@@ -191,3 +193,12 @@ export type H2H = {
   evidence?: { who: string; name: string; category: string; score: number; match: string; text: string }[];
 };
 export type SanityCheck = { check: string; ok: boolean; detail: string };
+
+// The scheduling step: which comparisons must happen so the list ends up sorted (src/sieve/tournament/schedule.py)
+export type SchedBody = { selection: SelectionSpec; criteria: string; categories: NewCategory[]; exchanges: number; goal: "full" | "top"; top: number | null };
+export type SchedulePlan = {
+  goal: string; top: number | null; entrants: number; known_duels: number; neighbour_pairs_to_prove: number; already_confirmed: number; disputed: number;
+  first_pass_duels: number; expected_extra_duels: number; expected_total_duels: number; minutes: number; stops_when: string;
+  rounds: { round: number; label: string; duels: number; pairs: { a: string; b: string; a_id: string; b_id: string; positions: [number, number]; why: string }[] }[];
+  comparison: { this_schedule_duels: number; knockout_duels_for_the_winner_only: number; merge_sort_duels_from_scratch: number };
+};

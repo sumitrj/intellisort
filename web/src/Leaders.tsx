@@ -18,8 +18,13 @@ export function Objective({ res, run }: { res: Results; run?: TListItem }) {
       <div className="chips">
         {res.categories.map((c) => <span key={c.name} className="chip" title={c.name}>{c.name} <b>×{c.weight}</b></span>)}
       </div>
+      {res.certificate && (
+        <p className="small" style={{ margin: "6px 0 0" }}>
+          <b className={res.certificate.sorted_proven ? "okmsg" : "errmsg"}>{res.certificate.sorted_proven ? "✓ Sorted list proven" : "Order not yet proven"}</b>: {res.certificate.confirmed} of {res.certificate.neighbour_pairs} neighbouring pairs are confirmed by a duel won by the higher-placed candidate{res.certificate.disputed > 0 && `, ${res.certificate.disputed} disputed`}{res.certificate.open > 0 && `, ${res.certificate.open} never met`}.
+        </p>
+      )}
       <p className="muted small" style={{ margin: "6px 0 0" }}>
-        How it was decided: candidates met in head-to-head duels, the winner of each went through until one was left. Every duel is judged twice (the CVs in both orders) on the weighted categories above and the scores averaged; a third judgement breaks a tie.
+        How it was decided: {res.certificate ? "neighbouring candidates in the current order were compared in scheduled rounds, re-ordered after each pass, until every neighbouring pair was settled." : "candidates met in head-to-head duels, the winner of each went through until one was left."} Every duel is judged twice (the CVs in both orders) on the weighted categories above and the scores averaged; a third judgement breaks a tie.
       </p>
     </section>
   );

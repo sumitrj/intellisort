@@ -136,7 +136,16 @@ def _leaderboard(session, actor, tid) -> dict:
                      "avg_for": round(p["pf"] / n, 2) if n else None, "avg_against": round(p["pa"] / n, 2) if n else None,
                      "rating": r.get("rating"), "rating_lo": r.get("rating_lo"), "rating_hi": r.get("rating_hi"),
                      "seed": e["seed"], "prior_rank": e.get("rank"), "tier": e.get("tier")})
-    return {"tournament": t, "rows": rows, "duel_count": len(ds), "categories": [{"name": k, "weight": w} for k, w in cat_meta.items()], "met": [[d["a"], d["b"]] for d in ds], "grades": [{"grade": g, "meaning": m} for g, m in GRADES]}
+    winners = {frozenset((d["a"], d["b"])): d["winner"] for d in ds if d["winner"]}
+    from sieve.tournament import (
+        schedule,  # imported here: schedule imports this package's other modules
+    )
+    if t.get("scheduled"):                     # a scheduled run's places follow its direct neighbour results, not the rating alone
+        fixed = schedule.refine([r["application_id"] for r in rows], winners)
+        by_id = {r["application_id"]: r for r in rows}
+        rows = [{**by_id[i], "place": k} for k, i in enumerate(fixed, 1)]
+    proof = schedule.certificate([r["application_id"] for r in rows], winners) if not comp else None
+    return {"tournament": t, "certificate": proof, "rows": rows, "duel_count": len(ds), "categories": [{"name": k, "weight": w} for k, w in cat_meta.items()], "met": [[d["a"], d["b"]] for d in ds], "grades": [{"grade": g, "meaning": m} for g, m in GRADES]}
 
 
 def duel_table(session, tid, names: dict[str, str]) -> list[dict]:

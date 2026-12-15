@@ -191,10 +191,12 @@ def start(session: Session, actor, tid) -> dict:
 def _run(tid: str, actor) -> None:
     try:
         with Session(get_engine()) as ses:
-            kind = service_for("tournament", ses, actor).get(tid).kind
+            row = service_for("tournament", ses, actor).get(tid)
+            kind = row.kind
             if kind in ("compare", "competition"):   # imported here to avoid an import cycle
-                from sieve.tournament import compare, compete
-                (compare if kind == "compare" else compete).run(tid, actor)
+                from sieve.tournament import compare, compete, schedule
+                scheduled = kind == "compare" and bool((row.selection or {}).get("schedule"))
+                (schedule if scheduled else compare if kind == "compare" else compete).run(tid, actor)
                 return
             entrants = [str(e.application_id) for e in sorted(
                 service_for("tournament_entrant", ses, actor).list(tournament_id=tid), key=lambda e: e.seed)]
@@ -419,7 +421,7 @@ def snapshot_header(session, actor, tid) -> dict:
     except Exception:  # noqa: BLE001  the fit ranking is a nicety here: results must show even while a new lens is being ranked
         session.rollback()
         ranks = {}
-    return {"id": str(tid), "name": t.name, "kind": t.kind, "criteria": t.criteria, "status": t.status,
+    return {"id": str(tid), "name": t.name, "kind": t.kind, "criteria": t.criteria, "status": t.status, "scheduled": bool((t.selection or {}).get("schedule")),
             "winner": str(t.winner_application_id) if t.winner_application_id else None,
             "entrants": [{"application_id": str(e.application_id), "name": people[str(e.application_id)]["name"], "seed": e.seed,
                           "rank": (ranks.get(str(e.application_id)) or {}).get("rank"), "tier": (ranks.get(str(e.application_id)) or {}).get("tier")}

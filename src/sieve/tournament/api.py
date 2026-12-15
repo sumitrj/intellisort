@@ -5,7 +5,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from sieve.deps import actor_id, get_session
-from sieve.tournament import compare, compete, export, service
+from sieve.tournament import compare, compete, export, schedule, service
 
 router = APIRouter(tags=["tournaments"])
 
@@ -220,3 +220,31 @@ def play_pair(tid: str, body: DuelPair, session=Depends(get_session), actor=Depe
 @router.get("/tournaments/{tid}/sanity")
 def sanity(tid: str, session=Depends(get_session), actor=Depends(actor_id)):
     return export.sanity(session, actor, tid)
+
+
+class SchedulePreview(BaseModel):
+    selection: Selection = Selection()
+    criteria: str = ""
+    categories: list[Category] = []
+    exchanges: int = Field(default=1, ge=1, le=3)
+    goal: str = "full"
+    top: int | None = None
+
+
+class ScheduleBody(SchedulePreview):
+    name: str | None = None
+    criteria: str
+    categories: list[Category]
+
+
+@router.post("/positions/{role_id}/schedule/preview")
+def schedule_preview(role_id: str, body: SchedulePreview, session=Depends(get_session), actor=Depends(actor_id)):
+    return schedule.preview(session, actor, role_id, body.selection.model_dump(), body.criteria, [c.model_dump() for c in body.categories], body.exchanges, body.goal, body.top)
+
+
+@router.post("/positions/{role_id}/schedule", status_code=201)
+def schedule_start(role_id: str, body: ScheduleBody, session=Depends(get_session), actor=Depends(actor_id)):
+    tid = schedule.create(session, actor, role_id, body.name, body.selection.model_dump(), body.criteria, [c.model_dump() for c in body.categories], body.exchanges, body.goal, body.top)
+    session.commit()
+    service.start(session, actor, tid)
+    return {"id": tid}

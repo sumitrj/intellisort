@@ -139,3 +139,4 @@ table.board td { padding: 8px 12px; } table.board td.place, td.place { width: 44
 .resgrid { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
 table.board td:nth-child(2), .lgroup td:nth-child(2) { min-width: 170px; } table.board td, .lgroup td { white-space: normal; } table.board th { white-space: nowrap; }
 table.board td:nth-child(n+3), .lgroup td:nth-child(n+3) { white-space: nowrap; }
+.schedpairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 12px; max-height: 200px; overflow-y: auto; margin: 4px 0; overflow-wrap: anywhere; }

@@ -5,7 +5,7 @@ tournaments judged by a local model, and lets people (and chatbots, over MCP) se
 
 ## Layout
 - `src/sieve/` Python package (import name stays `sieve`): `intake/` read + extract + check CVs, `positions/` jobs and frozen criteria,
-  `ranking/` rule-based fit, `mapping/` semantic map and clusters, `tournament/` duels, standings (Bradley-Terry), exports, `mcp_server/` read-only MCP tools.
+  `ranking/` rule-based fit, `mapping/` semantic map and clusters, `tournament/` duels, standings (Bradley-Terry), `schedule.py` (match scheduling: neighbour rounds that prove a sorted list), exports, `mcp_server/` read-only MCP tools.
 - `web/` React + Vite app (hash routes `#/p/<position>/<tab>`: Candidates, Groups, Screening, Results, Criteria). Served by nginx on :8200, proxies `/api`.
 - `ocr/` PaddleOCR service. `db/` schema. `docs/mcp.md` MCP setup. `scripts/` ops helpers (`monitor.py` live dashboard). `tests/` pytest.
 - Compose services: `db` (pgvector), `ocr`, `api` (:8100), `web` (:8200), `mcp` (:8120). The model server (llama.cpp, :8080) runs on the host.
