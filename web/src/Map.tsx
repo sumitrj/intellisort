@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, MapCluster, MapPoint, MapView, Position, Tier } from "./api";
+import { Galaxy3D, SceneFrame } from "./three/Scene";
 
 const TIER: Record<string, string> = { strong: "Strong fit", possible: "Possible fit", unlikely: "Unlikely fit", unranked: "Not ranked" };
 const RADIUS: Record<string, number> = { strong: 9, possible: 7, unlikely: 5, unranked: 6 };
@@ -11,6 +12,7 @@ export default function CandidateMap({ pos }: { pos: Position }) {
   const [focus, setFocus] = useState<string | null>(null);
   const [hover, setHover] = useState<MapPoint | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<"2d" | "3d">("2d");
   const [err, setErr] = useState("");
 
   const load = useCallback(async () => { try { setView(await api.map(id)); } catch (e) { setErr((e as Error).message); } }, [id]);
@@ -34,14 +36,18 @@ export default function CandidateMap({ pos }: { pos: Position }) {
         <div className="row between">
           <div><h2>Candidate map</h2>
             <p className="muted">Candidates with similar CVs sit close together and share a colour. Bigger dots are better fits. Distance is only a guide: far apart does not always mean very different.</p></div>
-          <button className="primary" disabled={busy || view.pool < 3} onClick={build}>{busy ? "Building…" : view.state === "none" ? "Build the map" : "Rebuild"}</button>
+          <div className="row" style={{ margin: 0 }}>
+            <button className={mode === "2d" ? "primary" : ""} onClick={() => setMode("2d")}>Flat map</button>
+            <button className={mode === "3d" ? "primary" : ""} onClick={() => setMode("3d")}>3D world</button>
+          <button className="primary" disabled={busy || view.pool < 3} onClick={build}>{busy ? "Building…" : view.state === "none" ? "Build the map" : "Rebuild"}</button></div>
         </div>
         {err && <div className="banner error">{err}</div>}
         {view.pool < 3 && <p className="muted">Read at least 3 CVs to build a map.</p>}
         {view.state === "stale" && <div className="banner error">Candidates have changed since this map was built. Rebuild to include them.</div>}
         {view.state === "none" && view.pool >= 3 && <p className="muted">{view.pool} candidates are ready to be mapped. Naming the groups takes about a minute.</p>}
 
-        {view.points.length > 0 && (
+        {view.points.length > 0 && mode === "3d" && <SceneFrame height={560}><Galaxy3D view={view} focus={focus} onFocus={setFocus} /></SceneFrame>}
+        {view.points.length > 0 && mode === "2d" && (
           <div className="mapbox">
             <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Candidate map" onClick={() => setFocus(null)}>
               {view.clusters.map((c) => {

@@ -11,7 +11,7 @@ _PLAIN = [
     "app_user", "role", "parameter", "priority_rule", "message_prompt", "review_rule",
     "source_batch", "candidate", "document", "application", "stage_run", "run_item",
     "lens_draft", "duplicate_pair", "tournament", "tournament_category",
-    "tournament_entrant", "tournament_match", "tournament_turn", "tournament_score", "tournament_judgement", "result", "flag", "override", "outbox", "cluster", "cluster_member", "document_embedding",
+    "tournament_entrant", "tournament_match", "tournament_turn", "tournament_score", "tournament_judgement", "comparison_match", "competition_heat", "result", "flag", "override", "outbox", "cluster", "cluster_member", "document_embedding",
 ]
 # Append-only tables without version numbering
 _IMMUTABLE = ["lens_parameter", "lens_rule", "lens_review_rule", "audit_event"]

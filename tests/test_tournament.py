@@ -1,8 +1,8 @@
+import re
 from concurrent.futures import Future
 
 import pytest
 
-from sieve import llm
 from sieve.intake.read import read_one
 from sieve.intake.source import SourceFile
 from sieve.positions.service import PositionService
@@ -17,16 +17,73 @@ CATS = [{"name": "Technical depth", "focus": "Hands-on engineering skill.", "wei
 
 
 # ───────── pure engine ─────────
+
+def as_plain(think):
+    """The old tests' fake model writes a tagged script; the judge call just streams that text."""
+    def plain(system, user, max_tokens=600, temperature=0.2):
+        for _kind, piece in think(system, user):
+            yield piece
+    return plain
+
 def test_quote_checking_is_word_for_word():
     cv = "Led the SOC.  Reduced alerts by 64%\nusing Splunk."
     text = 'We "Reduced alerts by 64% using Splunk" and said “Founded a unicorn startup”, but also "short".'
     assert engine.check_quotes(text, cv) == (2, 1)                          # one found, one invented, "short" ignored
 
 
-def test_score_line_parsing():
-    assert engine.parse_scores("A solid case.\nSCORES: A=7.5 B=4") == ("A solid case.", 7.5, 4.0)
-    assert engine.parse_scores("x\nscores: a=11 b=3")[1:] == (10.0, 3.0)          # clamped to 0-10, case-insensitive
-    assert engine.parse_scores("no scores here") is None
+def run_parser(text, n=2, step=None):
+    p = engine.ScriptParser(n)
+    evs = []
+    for i in range(0, len(text), step or len(text)):
+        evs += p.feed(text[i:i + (step or len(text))])
+    evs += p.close()
+    turns = [(e.speaker, e.category, e.text, e.scores) for e in evs if e.kind == "end"]
+    return turns, p
+
+
+SCRIPT = ("[A] We led the SOC.\n[B] We concede that; we ran the bridge.\n[JUDGE 1] A clear lead. A=8 B=5\n"
+          "[A] We cut false positives.\n[B] Fair, but ours was larger.\n[JUDGE 2] Close. A=6.5 B=7\n")
+
+
+def test_script_is_split_into_turns_with_categories_and_scores():
+    turns, p = run_parser(SCRIPT)
+    assert [(t[0], t[1]) for t in turns] == [("A", 0), ("B", 0), ("judge", 0), ("A", 1), ("B", 1), ("judge", 1)]
+    assert turns[0][2] == "We led the SOC." and turns[3][2] == "We cut false positives."      # the tag is not part of the text
+    assert turns[2][3] == (8.0, 5.0) and turns[5][3] == (6.5, 7.0) and p.scores == {0: (8.0, 5.0), 1: (6.5, 7.0)}
+
+
+@pytest.mark.parametrize("step", [1, 2, 3, 7, 11])
+def test_streaming_in_tiny_pieces_gives_the_same_turns(step):
+    assert run_parser(SCRIPT, step=step)[0] == run_parser(SCRIPT)[0]           # tags split across chunks are still seen
+
+
+def test_markdown_bullets_prefaces_and_wrapped_lines_are_tolerated():
+    text = "Right, the match begins.\n* [A] We led the SOC and\n  ran the bridge.\n- [B]: We reply.\n**[JUDGE 1]** x A=9 B=2\n"
+    turns, _ = run_parser(text, n=1)
+    assert [t[0] for t in turns] == ["commentator", "A", "B", "judge"] and turns[3][2] == "x A=9 B=2"    # bold tags still count
+    assert turns[1][2] == "We led the SOC and\n  ran the bridge."                # a line without a tag continues the turn
+
+
+def test_judge_numbers_choose_the_category_and_extremes_are_clamped():
+    turns, p = run_parser("[JUDGE 2] later one A=11 B=3\n[JUDGE 1] first A=4 B=4\n[JUDGE 9] odd A=1 B=2\n", n=2)
+    assert [t[1] for t in turns] == [1, 0, 1] and p.scores[1] == (1.0, 2.0) and p.scores[0] == (4.0, 4.0)
+
+
+def test_live_events_stream_text_before_the_turn_ends():
+    p = engine.ScriptParser(1)
+    evs = p.feed("[A] We led the") + p.feed(" SOC and")
+    assert [e.kind for e in evs] == ["start", "delta", "delta"] and "".join(e.text for e in evs if e.kind == "delta") == "We led the SOC and"
+
+
+def cats(*weights):
+    return [engine.Category(f"c{i}", f"Cat {i}", "f", w) for i, w in enumerate(weights)]
+
+
+def test_outcome_weights_categories_and_demands_every_judge():
+    out = engine.outcome(cats(3, 1), {0: (8, 4), 1: (2, 9)})
+    assert (out.a_total, out.b_total, out.winner) == (6.5, 5.25, "A") and out.scores["c1"][2] == "B"
+    with pytest.raises(engine.EngineError, match="did not score: Cat 1"):
+        engine.outcome(cats(1, 1), {0: (5, 5)})
 
 
 def test_winner_rules_are_total_then_categories_then_seed():
@@ -35,37 +92,11 @@ def test_winner_rules_are_total_then_categories_then_seed():
     assert engine.decide(5.0, 5.0, [(5, 5)], True) == "A" and engine.decide(5.0, 5.0, [(5, 5)], False) == "B"
 
 
-def fake_say(calls, judge_line="SCORES: A=8 B=5"):
-    def say(speaker, category_id, system, user, max_tokens, cv=None):
-        calls.append((speaker, category_id, system, user))
-        return f"{speaker} speaks.\n{judge_line}" if speaker == "judge" else f"{speaker} speaks."
-    return say
-
-
-def test_match_flow_one_judge_per_category_and_blind_labels():
-    cats = [engine.Category("c1", "Technical depth", "skill", 2), engine.Category("c2", "Leadership", "lead", 1)]
-    calls, scored = [], []
-    out = engine.play(engine.Side("A", "cv a"), engine.Side("B", "cv b"), "criteria", cats, 1, fake_say(calls),
-                      lambda *a: scored.append(a))
-    assert [c[0] for c in calls] == ["commentator", "A", "B", "judge", "A", "B", "judge", "commentator"]
-    assert [c[1] for c in calls if c[0] == "judge"] == ["c1", "c2"]            # each category has its own judge
-    assert out.winner == "A" and out.a_total == 8 and out.b_total == 5 and len(scored) == 2
-    assert all("Candidate A" in c[2] or "Candidate B" in c[2] for c in calls if c[0] in ("A", "B"))
-    b_turn = next(c for c in calls if c[0] == "B")
-    assert "A speaks." in b_turn[2]                                           # B answers what A just said
-
-
-def test_two_exchanges_make_more_advocate_turns():
-    calls = []
-    engine.play(engine.Side("A", "a"), engine.Side("B", "b"), "x", [engine.Category("c", "N", "f", 1)], 2, fake_say(calls))
-    assert [c[0] for c in calls].count("A") == 2 and [c[0] for c in calls].count("B") == 2
-
-
-def test_judge_that_forgets_the_score_line_is_asked_again(monkeypatch):
-    monkeypatch.setattr(llm, "complete_json", lambda *a, **k: {"a": 3, "b": 9})
-    out = engine.play(engine.Side("A", "a"), engine.Side("B", "b"), "x", [engine.Category("c", "N", "f", 1)], 1,
-                      fake_say([], judge_line="I prefer B."))
-    assert out.winner == "B" and out.scores["c"] == (3, 9, "B")
+def test_the_prompt_is_one_call_with_blind_labels_and_depth():
+    system, user = engine.build_prompt("Who leads better?", cats(3, 1), "CV one", "CV two", 1)
+    assert "[A] then [B]" in system and "[JUDGE n]" in system and "Candidate A CV:\nCV one" in user
+    assert "1. Cat 0 (counts ×3): f" in user and "2. Cat 1 (counts ×1): f" in user
+    assert "[A], [B], [A], [B]" in engine.build_prompt("x", cats(1), "a", "b", 2)[0]
 
 
 def test_fairness_guard_matches_whole_words_only():
@@ -144,13 +175,18 @@ def inline(session, monkeypatch):
     monkeypatch.setattr(service, "Session", lambda engine: Shared(session))
     monkeypatch.setattr(service, "_coordinator", Inline())
     monkeypatch.setattr(service, "_pool", lambda: Inline())
+    monkeypatch.setattr(service, "_judge_pool", lambda: Inline())
     seen = []
 
-    def fake_stream(system, user, max_tokens=400, temperature=0.6):
+    def fake_think(system, user, max_tokens=900, temperature=0.4):
+        """Writes the match as a tagged script, as the real model does; seed order decides who the judges prefer."""
         seen.append((system, user))
-        yield "Judged. " if "judge of the category" in system else "We ship. "
-        yield "SCORES: A=8 B=5" if "judge of the category" in system else "“Candidate number” proves it."
-    monkeypatch.setattr(service, "stream_text", fake_stream)
+        ranks = {x: int(re.search(rf"Candidate {x} CV:.*?Candidate\s+number\s+(\d+)", user, re.DOTALL).group(1)) for x in "AB"}
+        for n in range(1, len(re.findall(r"^\d+\. ", user, re.MULTILINE)) + 1):
+            yield "thinking", f"[A] We ship. “Candidate number {ranks['A']}” proves it.\n[B] We concede and reply.\n"
+            yield "thinking", f"[JUDGE {n}] The stronger case won. A={9 - 1.2 * ranks['A']:.1f} B={9 - 1.2 * ranks['B']:.1f}\n"
+        yield "answer", "Evidence decided it."
+    monkeypatch.setattr(service, "stream_plain", as_plain(fake_think))
     return seen
 
 
@@ -168,8 +204,12 @@ def test_whole_tournament_plays_live_and_a_bye_goes_through(session, user, pool,
     assert top in (final["a"]["application_id"], final["b"]["application_id"]) and final["winner_application_id"] == top
     assert final["a_total"] > final["b_total"] and len(final["scores"]) == 2 and final["criteria_version"] == 1
     speakers = [t["speaker"] for t in final["turns"]]
-    assert speakers == ["commentator", "A", "B", "judge", "A", "B", "judge", "commentator"]
-    assert final["turns"][1]["quotes_total"] == 1 and final["turns"][1]["quotes_verified"] == 1   # cited from the CV
+    one_call = ["commentator", "commentator", "judge", "commentator", "commentator", "judge", "commentator"]
+    assert speakers == one_call * 2 + ["commentator"]                       # two judge calls (each order), then the closing line
+    assert [t["seq"] for t in final["turns"]] == sorted(t["seq"] for t in final["turns"])
+    assert final["turns"][-1]["text"].startswith("Candidate") and "over 2 calls" in final["turns"][-1]["text"]
+    assert "Both orders agreed" in final["turns"][-1]["text"] and final["summary"] == final["turns"][-1]["text"]
+    assert len(inline) == 4                                                 # two matches in the bracket, two calls each: no tie-break needed
 
     types = {e["type"] for e in bus.since(str(tid), 0)}
     assert {"turn_start", "delta", "turn_end", "score", "match", "tournament"} <= types

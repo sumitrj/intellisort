@@ -15,3 +15,15 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .pytest_cache/
+.codepulse/
+*.db
+*.log
+*.tsbuildinfo
+.DS_Store
+.claude/
+.env.*
+!.env.example
+
+# generated exports and scratch
+data/exports/
+scripts/__pycache__/

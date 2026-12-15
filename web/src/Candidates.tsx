@@ -21,6 +21,10 @@ export default function Candidates({ pos }: { pos: Position }) {
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [err, setErr] = useState("");
 
+  useEffect(() => {   // show where the CVs on this page came from, instead of an empty box
+    if (!address && prog?.folder && prog.folder !== "(top folder)") setAddress(prog.folder);
+  }, [prog?.folder]);   // eslint-disable-line react-hooks/exhaustive-deps
+
   const refresh = useCallback(async () => {
     try { const [p, d, du, rk, up] = await Promise.all([api.progress(id), api.candidates(id), api.duplicates(id), api.ranking(id), api.uploads(id)]); setProg(p); setData(d); setDups(du); setRanking(rk); setUploads(up); }
     catch (e) { setErr((e as Error).message); }
@@ -73,12 +77,12 @@ export default function Candidates({ pos }: { pos: Position }) {
           {running
             ? <button disabled={prog?.state === "pausing"} onClick={pause}>{prog?.state === "pausing" ? "Pausing…" : "⏸ Pause"}</button>
             : <button className="primary" disabled={!check?.ok || checking} onClick={start}>
-                {prog?.state === "interrupted" || prog?.state === "paused" ? "Resume" : prog?.state === "done" ? "Read again" : "Read CVs"}
+                {prog?.state === "interrupted" || prog?.state === "paused" ? "Resume" : prog?.state === "done" ? ((check?.files ?? 0) > (data?.rows.length ?? 0) ? "Read the rest" : "Read again") : "Read CVs"}
               </button>}
         </div>
         <div className="small" style={{ minHeight: 20 }}>
           {checking ? <span className="muted">Checking…</span>
-            : check?.ok ? <span className="okmsg">✓ {check.files} CV{check.files === 1 ? "" : "s"} found{check.folders > 1 ? ` in ${check.folders} folders` : ""}{check.kind === "onedrive" ? " in OneDrive" : ""} · <span className="muted">{check.sample.join(", ")}{check.files > 3 ? ", …" : ""}{Object.keys(check.skipped).length > 0 && ` · skipped ${Object.entries(check.skipped).map(([e, n]) => `${n} ${e}`).join(", ")}`}</span></span>
+            : check?.ok ? <span className="okmsg">✓ {check.files} CV{check.files === 1 ? "" : "s"} found{check.folders > 1 ? ` in ${check.folders} folders` : ""}{check.kind === "onedrive" ? " in OneDrive" : ""}{(data?.rows.length ?? 0) > 0 && check.files > (data?.rows.length ?? 0) ? ` · ${data?.rows.length} read here so far, ${check.files - (data?.rows.length ?? 0)} not yet` : ""} · <span className="muted">{check.sample.join(", ")}{check.files > 3 ? ", …" : ""}{Object.keys(check.skipped).length > 0 && ` · skipped ${Object.entries(check.skipped).map(([e, n]) => `${n} ${e}`).join(", ")}`}</span></span>
             : check ? <span className="errmsg">{check.error}</span> : null}
         </div>
         {err && <div className="banner error">{err}</div>}

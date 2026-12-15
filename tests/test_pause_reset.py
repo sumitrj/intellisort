@@ -119,7 +119,7 @@ def test_pause_needs_a_running_job_and_stops_new_work(session, user, role, tmp_p
     src, stop = LocalSource(tmp_path), threading.Event()
     before = counts(session, role)
     stop.set()                                                              # paused before the CV was picked up
-    runner._process(src, user.id, role, None, None, {}, src.walk("")[0], stop)
+    assert runner._read_file(src, user.id, role, None, {}, src.walk("")[0], stop) is None
     assert counts(session, role) == before                                  # nothing read, nothing written
 
     class Alive:
@@ -157,3 +157,31 @@ def test_pause_is_audited_with_the_user(session, user, role, monkeypatch):
     runner.pause(session, user.id, role)
     (event,) = service_for("audit_event", session).list(entity="position", entity_id=role, action="pause")
     assert event.user_id == user.id and event.at is not None
+
+
+def test_bulk_passes_read_everything_first_then_details_then_check(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from sieve.intake.source import SourceFile
+    order = []
+    files = [SourceFile(f"{n}.pdf", f"{n}.pdf", 1) for n in ("a", "b", "b-copy", "c")]
+    same = {"a": "app-a", "b": "app-b", "b-copy": "app-b", "c": "app-c"}           # an identical copy resolves to the same candidate
+    monkeypatch.setattr(runner, "_read_file", lambda src, actor, role, batch, runs, f, stop: order.append(("read", f.ref)) or same[f.ref[:-4]])
+    monkeypatch.setattr(runner, "_model_step", lambda actor, lens, runs, stage, app, name, stop: order.append((stage, app)))
+    monkeypatch.setattr(runner, "Session", lambda engine: MagicMock())
+    monkeypatch.setattr(runner, "service_for", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(runner, "detect", lambda *a, **k: 0)
+    monkeypatch.setattr(runner, "rank_role", lambda *a, **k: {})
+    monkeypatch.setattr(runner, "_readers", lambda: type("Inline", (), {"map": staticmethod(map)})())
+    monkeypatch.setattr(runner, "_workers", lambda: type("Inline", (), {"map": staticmethod(map)})())
+
+    runner._run_batch(None, "u", "r", "l", "b", {"read": 1, "details": 2, "check": 3}, files, threading.Event())
+    kinds = [k for k, _ in order]
+    assert kinds == ["read"] * 4 + ["details"] * 3 + ["check"] * 3                 # all reads, then all details, then all checks
+    assert [a for k, a in order if k == "details"] == ["app-a", "app-b", "app-c"]  # the copy did not cost a second model run
+
+    order.clear()
+    stop = threading.Event()
+    monkeypatch.setattr(runner, "_read_file", lambda src, actor, role, batch, runs, f, st: (order.append(("read", f.ref)), st.set(), same[f.ref[:-4]])[2])
+    runner._run_batch(None, "u", "r", "l", "b", {"read": 1, "details": 2, "check": 3}, files, stop)
+    assert all(k == "read" for k, _ in order) and "details" not in [k for k, _ in order]      # paused after reading: no model passes

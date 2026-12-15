@@ -57,21 +57,23 @@ def choose_clusters(vectors: np.ndarray) -> np.ndarray:
 
 
 def project(vectors: np.ndarray) -> np.ndarray:
-    """2D layout in [0.05, 0.95]: similar candidates sit near each other (distances are only indicative)."""
+    """3D layout in [0.05, 0.95]: similar candidates sit near each other (distances are only indicative).
+    x and y are the flat map; z adds depth for the 3D view."""
     n = len(vectors)
+    dims = min(3, vectors.shape[1])
     if n >= 12:
-        xy = TSNE(n_components=2, perplexity=min(30.0, (n - 1) / 3), init="pca", metric="cosine",
-                  random_state=0).fit_transform(vectors)
+        xyz = TSNE(n_components=3, perplexity=min(30.0, (n - 1) / 3), init="pca", metric="cosine",
+                   random_state=0).fit_transform(vectors)
     else:
-        xy = PCA(n_components=2, random_state=0).fit_transform(vectors) if vectors.shape[1] >= 2 else \
-            np.c_[vectors[:, 0], np.zeros(n)]
-    lo, span = xy.min(axis=0), np.maximum(xy.max(axis=0) - xy.min(axis=0), 1e-9)
-    return 0.05 + 0.9 * (xy - lo) / span
+        xyz = PCA(n_components=dims, random_state=0).fit_transform(vectors) if dims >= 2 else vectors[:, :1]
+    xyz = np.c_[xyz, np.zeros((n, 3 - xyz.shape[1]))]
+    lo, span = xyz.min(axis=0), np.maximum(xyz.max(axis=0) - xyz.min(axis=0), 1e-9)
+    return 0.05 + 0.9 * (xyz - lo) / span
 
 
 @dataclass
 class MapResult:
-    xy: np.ndarray            # (n, 2)
+    xyz: np.ndarray           # (n, 3)
     labels: np.ndarray        # (n,) cluster index
     terms: dict[int, list[str]]
 

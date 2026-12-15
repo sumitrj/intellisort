@@ -1,6 +1,7 @@
 """Tournaments: a user-written (or AI-suggested) criterion, categories each with a judge, candidates meeting in
 live matches that can run side by side. The user's judgement of a match is feedback that revises the criteria
 as a new version (AI proposes, the person decides). Everything is stamped with who and when."""
+import hashlib
 import json
 import math
 import re
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 from sieve.config import get_settings
 from sieve.db import get_engine
 from sieve.intake.extract import fit_to_context
-from sieve.llm import complete_json, stream_text
+from sieve.llm import complete_json, stream_plain
 from sieve.ranking import service as ranking
 from sieve.services import service_for
 from sieve.tournament import engine
@@ -50,13 +51,23 @@ def is_running(tid) -> bool:
 # ───────────────────────── helpers ─────────────────────────
 def _people(session, app_ids) -> dict:
     rows = session.execute(text(
-        "select a.id, coalesce(cv.name, dv.filepath) as name, dv.markdown from application a "
+        "select a.id, coalesce(cv.name, dv.filepath) as name, dv.markdown, dv.file_hash from application a "
         "join candidate c on c.id=a.candidate_id "
         "left join candidate_version cv on cv.candidate_id=c.id and cv.version=c.current_version "
         "join document d on d.candidate_id=c.id "
         "join document_version dv on dv.document_id=d.id and dv.version=d.current_version where a.id = any(:ids)"),
         {"ids": list(app_ids)}).all()
-    return {str(r.id): {"name": r.name, "cv": r.markdown or ""} for r in rows}
+    return {str(r.id): {"name": r.name, "cv": r.markdown or "", "hash": r.file_hash} for r in rows}
+
+
+def _names(session, app_ids) -> dict:
+    """Display names only: the cheap half of _people (no CV text), for screens that just list candidates."""
+    rows = session.execute(text(
+        "select a.id, coalesce(cv.name, dv.filepath) as name from application a join candidate c on c.id=a.candidate_id "
+        "left join candidate_version cv on cv.candidate_id=c.id and cv.version=c.current_version "
+        "join document d on d.candidate_id=c.id join document_version dv on dv.document_id=d.id and dv.version=d.current_version "
+        "where a.id = any(:ids)"), {"ids": list(app_ids)}).all()
+    return {str(r.id): {"name": r.name} for r in rows}
 
 
 def _jd(session, actor, role_id) -> str:
@@ -68,6 +79,15 @@ def _check_fair(*texts: str) -> None:
     hit = PROTECTED.search(" ".join(texts))
     if hit:   # whole words only: "manages" and "engagement" are fine, "age" is not
         raise TournamentError(f"Criteria must be about the job, not the person. \"{hit.group(0)}\" is not allowed here.")
+
+
+def criteria_hash(criteria: str, categories: list[dict], exchanges: int) -> str:
+    """The cache key of a comparison: what is being judged, by which judges, how deeply. Wording-insensitive to
+    case and spacing, and independent of category order. Same fingerprint + same CVs = a reusable result."""
+    norm = lambda t: re.sub(r"\s+", " ", str(t)).strip().casefold()
+    blob = json.dumps({"c": norm(criteria), "x": int(exchanges),
+                       "k": sorted([norm(c["name"]), norm(c["focus"]), float(c.get("weight") or 1)] for c in categories)})
+    return hashlib.sha256(blob.encode()).hexdigest()
 
 
 # ───────────────────────── AI suggestions (nothing is saved) ─────────────────────────
@@ -106,17 +126,21 @@ def _write_categories(s, tid, version, categories):
                                         focus=c["focus"].strip(), weight=float(c.get("weight") or 1))
 
 
-def create(session: Session, actor, role_id, name: str | None, criteria: str, categories: list[dict],
-           app_ids: list[str], exchanges: int = 1) -> str:
-    s = lambda t: service_for(t, session, actor)
-    app_ids = list(dict.fromkeys(app_ids))
-    if not 2 <= len(app_ids) <= MAX_ENTRANTS:
-        raise TournamentError(f"Choose between 2 and {MAX_ENTRANTS} candidates.")
+def _validate(criteria: str, categories: list[dict], app_ids: list[str], limit: int = MAX_ENTRANTS) -> None:
+    if not 2 <= len(dict.fromkeys(app_ids)) <= limit:
+        raise TournamentError(f"Choose between 2 and {limit} candidates.")
     if not criteria.strip():
         raise TournamentError("Say what should decide between the CVs.")
     if not 1 <= len(categories) <= MAX_CATEGORIES:
         raise TournamentError(f"Use between 1 and {MAX_CATEGORIES} categories.")
     _check_fair(criteria, *[c["name"] + " " + c["focus"] for c in categories])
+
+
+def create(session: Session, actor, role_id, name: str | None, criteria: str, categories: list[dict],
+           app_ids: list[str], exchanges: int = 1, kind: str = "knockout", limit: int = MAX_ENTRANTS, **extra) -> str:
+    s = lambda t: service_for(t, session, actor)
+    app_ids = list(dict.fromkeys(app_ids))
+    _validate(criteria, categories, app_ids, limit)
     people = _people(session, app_ids)
     if set(people) != set(map(str, app_ids)):
         raise TournamentError("Some chosen candidates are not available.")
@@ -125,8 +149,9 @@ def create(session: Session, actor, role_id, name: str | None, criteria: str, ca
     order = sorted(app_ids, key=lambda a: (rank.get(str(a), 10**6), people[str(a)]["name"].casefold()))
     t = s("tournament").create(role_id=role_id, name=(name or "").strip() or " vs ".join(
         people[str(a)]["name"].split()[0] for a in order[:2]) + (" and more" if len(order) > 2 else ""),
-        criteria=criteria.strip(), exchanges=exchanges, status="draft", created_by=actor)
-    s("tournament_criteria_version").create(t.id, criteria=criteria.strip(), note="created", created_by=actor)
+        criteria=criteria.strip(), exchanges=exchanges, status="draft", created_by=actor, kind=kind, **extra)
+    s("tournament_criteria_version").create(t.id, criteria=criteria.strip(), note="created", created_by=actor,
+                                            criteria_hash=criteria_hash(criteria, categories, exchanges))
     _write_categories(s, t.id, 1, categories)
     for seed, a in enumerate(order, 1):
         s("tournament_entrant").create(tournament_id=t.id, application_id=a, seed=seed)
@@ -166,6 +191,11 @@ def start(session: Session, actor, tid) -> dict:
 def _run(tid: str, actor) -> None:
     try:
         with Session(get_engine()) as ses:
+            kind = service_for("tournament", ses, actor).get(tid).kind
+            if kind in ("compare", "competition"):   # imported here to avoid an import cycle
+                from sieve.tournament import compare, compete
+                (compare if kind == "compare" else compete).run(tid, actor)
+                return
             entrants = [str(e.application_id) for e in sorted(
                 service_for("tournament_entrant", ses, actor).list(tournament_id=tid), key=lambda e: e.seed)]
         by_seed = {i + 1: a for i, a in enumerate(entrants)}
@@ -193,12 +223,12 @@ def _run(tid: str, actor) -> None:
         _finish(tid, actor, "failed", None)
 
 
-def _match_row(tid, actor, rnd, slot, label, a, b) -> str:
+def _match_row(tid, actor, rnd, slot, label, a, b, heat: int = 0) -> str:
     with Session(get_engine()) as ses:
         s = service_for("tournament_match", ses, actor)
         found = s.list(tournament_id=tid, round=rnd, slot=slot)
         m = found[0] if found else s.create(tournament_id=tid, round=rnd, slot=slot, label=label,
-                                            a_application_id=a, b_application_id=b)
+                                            a_application_id=a, b_application_id=b, heat=heat)
         ses.commit()
         return str(m.id)
 
@@ -217,79 +247,140 @@ def _finish(tid, actor, status, champion) -> None:
     bus.publish(str(tid), {"type": "tournament", "status": status, "winner_application_id": champion})
 
 
-def _batched(chunks, every_chars=60, every_secs=0.15):
-    """Groups streamed pieces so viewers get smooth updates without one message per token."""
-    buf, last = "", time.monotonic()
-    for c in chunks:
-        buf += c
+def _judge_pool():
+    return ThreadPoolExecutor(2)
+
+
+def _batched(pieces, every_chars: int = 48, every_secs: float = 0.12):
+    """Groups streamed (kind, text) pieces so viewers get smooth updates without one message per token."""
+    kind, buf, last = None, "", time.monotonic()
+    for k, t in pieces:
+        if kind is not None and k != kind:
+            yield kind, buf
+            buf, last = "", time.monotonic()
+        kind, buf = k, buf + t
         if len(buf) >= every_chars or time.monotonic() - last >= every_secs:
-            yield buf
+            yield kind, buf
             buf, last = "", time.monotonic()
     if buf:
-        yield buf
+        yield kind, buf
 
 
 def _play_match(tid: str, actor, mid: str) -> None:
+    """One match = two compact judge calls, run side by side: the CVs in the given order and in the swapped order, so
+    position bias cancels. Their scores are averaged. If the two disagree on the winner (or tie), a third call breaks it."""
     cfg = get_settings()
     try:
         with Session(get_engine()) as ses:
             s = lambda t: service_for(t, ses, actor)
             m, t = s("tournament_match").get(mid), s("tournament").get(tid)
-            for tbl, col in (("tournament_score", "match_id"), ("tournament_turn", "match_id")):   # a retry starts clean
-                ses.execute(text(f"delete from {tbl} where {col}=:m"), {"m": mid})
+            for tbl in ("tournament_score", "tournament_turn"):      # a retry starts clean
+                ses.execute(text(f"delete from {tbl} where match_id=:m"), {"m": mid})
             version = t.criteria_version
             cats = [engine.Category(str(c.id), c.name, c.focus, c.weight) for c in sorted(
                 s("tournament_category").list(tournament_id=tid, version=version), key=lambda c: c.position)]
-            criteria = s("tournament_criteria_version").list(tournament_id=tid, version=version)[0].criteria
+            crow = s("tournament_criteria_version").list(tournament_id=tid, version=version)[0]
+            criteria_text, criteria_hash = crow.criteria, crow.criteria_hash
             people = _people(ses, [m.a_application_id, m.b_application_id])
             seeds = {str(e.application_id): e.seed for e in s("tournament_entrant").list(tournament_id=tid)}
-            a_id, b_id, exchanges = str(m.a_application_id), str(m.b_application_id), t.exchanges
-            s("tournament_match").update(mid, state="live", criteria_version=version, started_at=text("now()"),
-                                         error=None)
+            a_id, b_id = str(m.a_application_id), str(m.b_application_id)
+            s("tournament_match").update(mid, state="live", criteria_version=version, criteria_hash=criteria_hash,
+                                         a_doc_hash=people[a_id]["hash"], b_doc_hash=people[b_id]["hash"],
+                                         started_at=text("now()"), error=None)
             ses.commit()
         bus.publish(tid, {"type": "match", "match": {"id": mid, "state": "live", "criteria_version": version}})
-        cv = {k: fit_to_context(v["cv"])[0][:cfg.tournament_cv_chars] for k, v in people.items()}
-        seq = [0]
+        short = {k: fit_to_context(v["cv"], cfg.tournament_cv_chars)[0] for k, v in people.items()}
+        both = short[a_id] + "\n" + short[b_id]
+        live_turn: dict = {}
+        overall: dict[int, str] = {}
 
-        def say(speaker, category_id, system, user, max_tokens, cv=None):
-            seq[0] += 1
-            turn = {"id": str(uuid.uuid4()), "match_id": mid, "seq": seq[0], "speaker": speaker,
-                    "category_id": category_id}
-            bus.publish(tid, {"type": "turn_start", "turn": turn})
-            out = ""
-            for piece in _batched(stream_text(system, user, max_tokens)):
-                out += piece
-                bus.publish(tid, {"type": "delta", "turn_id": turn["id"], "text": piece})
-            out = out.strip()
-            total, found = engine.check_quotes(out, cv) if cv and speaker in ("A", "B") else (0, 0)
+        def finish_turn(turn: dict, speaker: str, category_idx: int | None, body: str) -> None:
+            cat_id = cats[category_idx].id if category_idx is not None and category_idx < len(cats) else None
+            total, found = engine.check_quotes(body, both) if speaker == "judge" else (0, 0)
             with Session(get_engine()) as ses:
                 service_for("tournament_turn", ses, actor).create(
-                    id=turn["id"], match_id=mid, seq=seq[0], category_id=category_id, speaker=speaker, text=out,
+                    id=turn["id"], match_id=mid, seq=turn["seq"], category_id=cat_id, speaker=speaker, text=body,
                     quotes_total=total, quotes_verified=found)
                 ses.commit()
-            bus.publish(tid, {"type": "turn_end", "turn": {**turn, "text": out, "quotes_total": total,
-                                                           "quotes_verified": found}})
-            return out
+            bus.publish(tid, {"type": "turn_end", "turn": {**turn, "category_id": cat_id, "text": body,
+                                                           "quotes_total": total, "quotes_verified": found}})
 
-        def on_score(category_id, a, b, winner):
-            with Session(get_engine()) as ses:
-                service_for("tournament_score", ses, actor).create(match_id=mid, category_id=category_id, a_score=a,
-                                                                   b_score=b, winner=winner)
-                ses.commit()
-            bus.publish(tid, {"type": "score", "match_id": mid, "category_id": category_id, "a": a, "b": b,
-                              "winner": winner})
+        def say(seq: int, body: str) -> None:
+            turn = {"id": str(uuid.uuid4()), "match_id": mid, "seq": seq, "speaker": "commentator", "category_id": None}
+            bus.publish(tid, {"type": "turn_start", "turn": turn})
+            finish_turn(turn, "commentator", None, body)
 
-        out = engine.play(engine.Side("A", cv[a_id]), engine.Side("B", cv[b_id]), criteria, cats, exchanges, say,
-                          on_score, seed_a_better=seeds[a_id] < seeds[b_id])
+        def run_call(call: int, swapped: bool, temperature: float, base: int):
+            """One judge call. A swapped call shows the CVs in the other order, and is mapped back to the real candidates."""
+            first, second = (short[b_id], short[a_id]) if swapped else (short[a_id], short[b_id])
+            system, user = engine.build_judge_prompt(criteria_text, cats, first, second)
+            parser = engine.ScriptParser(len(cats))
+
+            def handle(ev) -> None:
+                key = (call, base, ev.seq)
+                if ev.kind == "start":
+                    cat_id = cats[ev.category].id if ev.category is not None and ev.category < len(cats) else None
+                    turn = {"id": str(uuid.uuid4()), "match_id": mid, "seq": base + ev.seq, "speaker": ev.speaker, "category_id": cat_id}
+                    live_turn[key] = turn
+                    bus.publish(tid, {"type": "turn_start", "turn": turn})
+                elif ev.kind == "delta":
+                    bus.publish(tid, {"type": "delta", "turn_id": live_turn[key]["id"], "text": ev.text})
+                else:
+                    body = engine.swap_labels(ev.text) if swapped else ev.text
+                    who = "judge" if ev.speaker == "judge" else "commentator"
+                    if who == "commentator":
+                        overall[call] = re.sub(r"^\s*overall\s*:\s*", "", body, flags=re.IGNORECASE)
+                    finish_turn(live_turn[key], who, ev.category, body)
+
+            for piece in _batched(("t", p) for p in stream_plain(system, user, min(cfg.match_max_tokens, 700), temperature)):
+                for ev in parser.feed(piece[1]):
+                    handle(ev)
+            for ev in parser.close():
+                handle(ev)
+            real = {i: ((b, a) if swapped else (a, b)) for i, (a, b) in parser.scores.items()}
+            out = engine.outcome(cats, real, seeds[a_id] < seeds[b_id])      # EngineError if a category was not scored
+            say(base + 39, f"Call {call} ({'B' if swapped else 'A'} shown first): Candidate {out.winner}, {out.a_total} to {out.b_total}.")
+            return real, out
+
+        def attempt(call: int, swapped: bool, temperature: float = 0.2):
+            try:
+                return run_call(call, swapped, temperature, call * 100)
+            except engine.EngineError:                         # a call that skipped a category is run once more
+                return run_call(call, swapped, temperature, call * 100 + 50)
+
+        pool = _judge_pool()                                   # the two orders run side by side
+        f1, f2 = pool.submit(attempt, 1, False), pool.submit(attempt, 2, True)
+        calls = [f1.result(), f2.result()]
+        getattr(pool, "shutdown", lambda **k: None)(wait=True)
+        split = calls[0][1].winner != calls[1][1].winner
+        tied = split or sum(c[1].a_total for c in calls) == sum(c[1].b_total for c in calls)
+        if tied:                                               # the tie-break: the same prompt as call 1, a little warmer
+            calls.append(attempt(3, False, 0.5))
+        n = len(calls)
+        avg = {i: (sum(c[0][i][0] for c in calls) / n, sum(c[0][i][1] for c in calls) / n) for i in range(len(cats))}
+        out = engine.outcome(cats, avg, seeds[a_id] < seeds[b_id])
         win_id = a_id if out.winner == "A" else b_id
+        verdict = ("Both orders agreed." if not tied else "The two orders disagreed, so a third call broke the tie.")
+        closing = (f"Candidate {out.winner} wins {max(out.a_total, out.b_total)} to {min(out.a_total, out.b_total)} over {n} calls. "
+                   f"{verdict} {overall.get(n, overall.get(1, ''))}").strip()
+        say(900, closing)
         with Session(get_engine()) as ses:
+            for i, c in enumerate(cats):
+                sa, sb, who = out.scores[c.id]
+                ses.execute(text("insert into tournament_score (match_id, category_id, a_score, b_score, winner) "
+                                 "values (:m, :c, :a, :b, :w) on conflict (match_id, category_id) do update set "
+                                 "a_score=excluded.a_score, b_score=excluded.b_score, winner=excluded.winner"),
+                            {"m": mid, "c": c.id, "a": round(sa, 2), "b": round(sb, 2), "w": who})
             service_for("tournament_match", ses, actor).update(
                 mid, state="done", winner_application_id=win_id, a_total=out.a_total, b_total=out.b_total,
-                summary=out.summary, finished_at=text("now()"))
+                summary=closing, finished_at=text("now()"))
             ses.commit()
+        for c in cats:
+            sa, sb, who = out.scores[c.id]
+            bus.publish(tid, {"type": "score", "match_id": mid, "category_id": c.id, "a": round(sa, 2), "b": round(sb, 2), "winner": who})
         bus.publish(tid, {"type": "match", "match": {"id": mid, "state": "done", "winner_application_id": win_id,
-                                                     "a_total": out.a_total, "b_total": out.b_total,
-                                                     "summary": out.summary}})
+                                                     "a_total": out.a_total, "b_total": out.b_total, "summary": closing}})
+        bus.publish(tid, {"type": "standings"})   # viewers refetch the ranking: this match is new evidence
     except Exception as e:  # noqa: BLE001  one failed match must not hide the others
         with Session(get_engine()) as ses:
             service_for("tournament_match", ses, actor).update(mid, state="failed", error=str(e)[:300])
@@ -300,18 +391,39 @@ def _play_match(tid: str, actor, mid: str) -> None:
 # ───────────────────────── reading ─────────────────────────
 def listing(session, actor, role_id) -> list[dict]:
     rows = session.execute(text(
-        "select t.id, t.name, t.status, t.created_at, u.name as by, t.criteria_version, "
+        "select t.id, t.name, t.status, t.created_at, u.name as by, t.criteria_version, t.kind, "
         "(select count(*) from tournament_entrant e where e.tournament_id=t.id) as entrants, "
         "(select count(*) from tournament_match m where m.tournament_id=t.id and m.state='done') as played "
         "from tournament t left join app_user u on u.id=t.created_by where t.role_id=:r order by t.created_at desc"),
         {"r": role_id}).all()
     return [{"id": str(r.id), "name": r.name, "status": "interrupted" if r.status == "running" and not is_running(r.id)
              else r.status, "at": r.created_at, "by": r.by or "unknown", "criteria_version": r.criteria_version,
-             "entrants": r.entrants, "played": r.played} for r in rows]
+             "entrants": r.entrants, "played": r.played, "kind": r.kind} for r in rows]
 
 
 def _row(o):
     return {c.name: getattr(o, c.name) for c in o.__table__.columns}
+
+
+def snapshot_header(session, actor, tid) -> dict:
+    """The small, cheap part of a snapshot: what the tournament is, who entered, who won. No matches or transcripts."""
+    s = lambda t: service_for(t, session, actor)
+    t = s("tournament").get(tid)
+    if t is None:
+        raise TournamentError("Tournament not found.")
+    entrants = s("tournament_entrant").list(tournament_id=tid)
+    people = _names(session, [e.application_id for e in entrants])
+    try:
+        ranks = {r["application_id"]: r for r in ranking.ranking(session, actor, t.role_id)["rows"]} \
+            if service_for("role", session, actor).get(t.role_id).current_lens_id else {}
+    except Exception:  # noqa: BLE001  the fit ranking is a nicety here: results must show even while a new lens is being ranked
+        session.rollback()
+        ranks = {}
+    return {"id": str(tid), "name": t.name, "kind": t.kind, "criteria": t.criteria, "status": t.status,
+            "winner": str(t.winner_application_id) if t.winner_application_id else None,
+            "entrants": [{"application_id": str(e.application_id), "name": people[str(e.application_id)]["name"], "seed": e.seed,
+                          "rank": (ranks.get(str(e.application_id)) or {}).get("rank"), "tier": (ranks.get(str(e.application_id)) or {}).get("tier")}
+                         for e in sorted(entrants, key=lambda e: e.seed)]}
 
 
 def snapshot(session, actor, tid) -> dict:
@@ -345,11 +457,22 @@ def snapshot(session, actor, tid) -> dict:
         for k in ("id", "tournament_id", "a_application_id", "b_application_id", "winner_application_id"):
             d[k] = str(d[k]) if d[k] else None
         matches.append(d)
+    for r in session.execute(text(     # duels borrowed from earlier runs with the same criteria: played, just not here
+            "select m.id, m.label, m.a_application_id as a, m.b_application_id as b, m.winner_application_id as w, "
+            "m.a_total, m.b_total, m.finished_at, m.summary from comparison_match c join tournament_match m on m.id=c.match_id "
+            "where c.tournament_id=:t and m.state='done'"), {"t": str(tid)}):
+        matches.append({"id": str(r.id), "tournament_id": str(tid), "round": 0, "slot": 0, "label": f"{r.label} (earlier run)",
+                        "state": "done", "reused": True, "a_application_id": str(r.a), "b_application_id": str(r.b),
+                        "winner_application_id": str(r.w) if r.w else None, "a_total": r.a_total, "b_total": r.b_total,
+                        "finished_at": r.finished_at, "started_at": r.finished_at, "summary": r.summary, "error": None,
+                        "a": {"application_id": str(r.a), "name": people[str(r.a)]["name"]},
+                        "b": {"application_id": str(r.b), "name": people[str(r.b)]["name"]},
+                        "scores": {}, "turns": [], "judgements": []})
     versions = [{"version": v.version, "criteria": v.criteria, "note": v.note, "by": users.get(str(v.created_by), "unknown"),
                  "at": v.created_at} for v in sorted(s("tournament_criteria_version").list(tournament_id=tid),
                                                       key=lambda v: v.version)]
     tid_s = str(tid)
-    return {"tournament": {"id": tid_s, "name": t.name, "criteria": t.criteria, "criteria_version": t.criteria_version,
+    return {"tournament": {"id": tid_s, "name": t.name, "kind": t.kind, "criteria": t.criteria, "criteria_version": t.criteria_version,
                            "exchanges": t.exchanges, "winner_application_id": str(t.winner_application_id) if t.winner_application_id else None,
                            "status": "interrupted" if t.status == "running" and not is_running(tid) else t.status,
                            "by": users.get(str(t.created_by), "unknown"), "at": t.created_at},
@@ -358,7 +481,13 @@ def snapshot(session, actor, tid) -> dict:
                           "seed": e.seed, "rank": (ranks.get(str(e.application_id)) or {}).get("rank"),
                           "tier": (ranks.get(str(e.application_id)) or {}).get("tier")}
                          for e in sorted(entrants, key=lambda e: e.seed)],
-            "matches": matches, "live": bus.live_turns(tid_s), "seq": bus.seq(tid_s)}
+            "matches": matches, "live": bus.live_turns(tid_s), "seq": bus.seq(tid_s),
+            "competition": _competition(session, t) if t.kind == "competition" else None}
+
+
+def _competition(session, t) -> dict:
+    from sieve.tournament import compete
+    return {"selection": t.selection, "match_size": t.match_size, "advance": t.advance, "heats": compete.heats_of(session, t.id)}
 
 
 def events(tid: str, after: int):
@@ -458,7 +587,7 @@ def apply_revision(session: Session, actor, tid, criteria: str, categories: list
     _check_fair(criteria, *[c["name"] + " " + c["focus"] for c in categories])
     version = t.criteria_version + 1
     s("tournament_criteria_version").create(tid, criteria=criteria.strip(), note=(note or "revised from judgement").strip(),
-                                            created_by=actor)
+                                            created_by=actor, criteria_hash=criteria_hash(criteria, categories, t.exchanges))
     _write_categories(s, tid, version, categories)
     s("tournament").update(tid, criteria=criteria.strip(), criteria_version=version)
     n = session.execute(text(

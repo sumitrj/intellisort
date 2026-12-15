@@ -3,7 +3,15 @@ import { api, Position } from "./api";
 import { Details, Priorities } from "./Wizard.criteria";
 import Candidates from "./Candidates";
 import CandidateMap from "./Map";
+import Compare from "./Compare";
+import Competitions from "./Competitions";
 import Tournaments from "./Tournaments";
+import Browse from "./Browse";
+import Groups from "./Groups";
+import Results from "./Results";
+import Screen from "./Screen";
+import { usePool } from "./pool";
+import { useQuery } from "./ui";
 import { Email, Review } from "./Wizard.finish";
 
 const STEPS = [
@@ -21,20 +29,23 @@ function done(pos: Position, id: string) {
   return { jd: true, details: d.parameters.length > 0, priorities: d.rules.length > 0, email: !!d.prompt_template, review: !!pos.role.current_lens_id }[id];
 }
 
+const SETUP = ["jd", "details", "priorities", "email", "review"];
+const TABS = [["browse", "Candidates"], ["groups", "Groups"], ["screen", "Screening"], ["results", "Results"]] as const;
+const MORE = [["candidates", "Intake"], ["map", "3D map"], ["tournaments", "Tournaments"], ["compare", "Compare"], ["competitions", "Competitions"]] as const;
+
 export default function Wizard({ id, step, sub }: { id: string; step: string; sub: string | null }) {
   const [pos, setPos] = useState<Position | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const qs = useQuery();
+  const pool = usePool(id, qs.get("t"));
   useEffect(() => { api.get(id).then(setPos).catch((e) => setErr(e.message)); }, [id]);
 
   async function run<T>(f: () => Promise<T>) {
     setBusy(true); setErr("");
     try { return await f(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
-  const onCandidates = step === "candidates";
-  const onMap = step === "map";
-  const onTournaments = step === "tournaments";
-  const onWorkspace = onCandidates || onMap || onTournaments;
+  const setup = SETUP.includes(step);
   const idx = Math.max(0, STEPS.findIndex((s) => s.id === step));
   const next = () => { location.hash = `#/p/${id}/${STEPS[Math.min(idx + 1, STEPS.length - 1)].id}`; };
   if (!pos) return err ? <div className="banner error">{err}</div> : <p className="muted">Loading…</p>;
@@ -45,24 +56,35 @@ export default function Wizard({ id, step, sub }: { id: string; step: string; su
       <a className="muted small" href="#/">← All positions</a>
       <div className="row between"><h1>{pos.role.title}</h1>{pos.role.current_lens_id && <span className="badge ok">Criteria frozen</span>}</div>
       <nav className="tabs">
-        <a href={`#/p/${id}/details`} className={!onWorkspace ? "active" : ""}>Hiring criteria</a>
-        <a href={`#/p/${id}/candidates`} className={onCandidates ? "active" : ""}>Candidates</a>
-        <a href={`#/p/${id}/map`} className={onMap ? "active" : ""}>Map</a>
-        <a href={`#/p/${id}/tournaments`} className={onTournaments ? "active" : ""}>Tournaments</a>
+        {TABS.map(([k, l]) => <a key={k} href={`#/p/${id}/${k}`} className={step === k ? "active" : ""}>{l}</a>)}
+        <a href={`#/p/${id}/details`} className={setup ? "active" : ""}>Criteria</a>
+        <span className="grow" />
+        {MORE.map(([k, l]) => <a key={k} href={`#/p/${id}/${k}`} className={`more ${step === k ? "active" : ""}`}>{l}</a>)}
       </nav>
-      {onCandidates ? <Candidates pos={pos} /> : onMap ? <CandidateMap pos={pos} /> : onTournaments ? <Tournaments pos={pos} sub={sub} /> : <nav className="stepper">
-        {STEPS.map((s, i) => (
-          <a key={s.id} href={`#/p/${id}/${s.id}`} className={i === idx ? "active" : ""}>
-            <span className={`dot ${done(pos, s.id) ? "done" : ""}`}>{done(pos, s.id) ? "✓" : i + 1}</span>{s.label}
-          </a>
-        ))}
-      </nav>}
+      {step === "browse" && <Browse pos={pos} pool={pool} />}
+      {step === "groups" && <Groups pos={pos} pool={pool} />}
+      {step === "screen" && <Screen pos={pos} pool={pool} />}
+      {step === "results" && <Results pos={pos} pool={pool} />}
+      {step === "candidates" && <Candidates pos={pos} />}
+      {step === "map" && <CandidateMap pos={pos} />}
+      {step === "tournaments" && <Tournaments pos={pos} sub={sub} />}
+      {step === "compare" && <Compare pos={pos} sub={sub} />}
+      {step === "competitions" && <Competitions pos={pos} sub={sub} />}
+      {setup && (
+        <nav className="stepper">
+          {STEPS.map((s, i) => (
+            <a key={s.id} href={`#/p/${id}/${s.id}`} className={i === idx ? "active" : ""}>
+              <span className={`dot ${done(pos, s.id) ? "done" : ""}`}>{done(pos, s.id) ? "✓" : i + 1}</span>{s.label}
+            </a>
+          ))}
+        </nav>
+      )}
       {err && <div className="banner error">{err}</div>}
-      {!onWorkspace && STEPS[idx].id === "jd" && <JobDescription {...props} />}
-      {!onWorkspace && STEPS[idx].id === "details" && <Details {...props} />}
-      {!onWorkspace && STEPS[idx].id === "priorities" && <Priorities {...props} />}
-      {!onWorkspace && STEPS[idx].id === "email" && <Email {...props} />}
-      {!onWorkspace && STEPS[idx].id === "review" && <Review {...props} />}
+      {setup && STEPS[idx].id === "jd" && <JobDescription {...props} />}
+      {setup && STEPS[idx].id === "details" && <Details {...props} />}
+      {setup && STEPS[idx].id === "priorities" && <Priorities {...props} />}
+      {setup && STEPS[idx].id === "email" && <Email {...props} />}
+      {setup && STEPS[idx].id === "review" && <Review {...props} />}
     </>
   );
 }

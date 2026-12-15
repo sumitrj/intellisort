@@ -1,7 +1,7 @@
 [project]
-name = "sieve"
+name = "intellisort"
 version = "0.1.0"
-description = "Sieve: evidence-backed candidate screening against a versioned hiring lens"
+description = "IntelliSort: evidence-backed candidate screening against a versioned hiring lens"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
@@ -17,6 +17,8 @@ dependencies = [
     "python-docx>=1.1",     # DOCX -> text
     "tenacity>=9.0",        # retries around model calls
     "scikit-learn>=1.10.0",
+    "openpyxl>=3.1.5",
+    "mcp>=1.9,<2",
 ]
 
 [dependency-groups]

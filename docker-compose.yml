@@ -24,6 +24,11 @@ services:
     build: ./ocr
     container_name: sieve-ocr
     restart: unless-stopped
+    gpus: all                              # the NVIDIA runtime mounts the host GPU; the service falls back to CPU if it cannot use it
+    environment:
+      OCR_DEVICE: ${OCR_DEVICE:-gpu}       # gpu | cpu
+      FLAGS_allocator_strategy: auto_growth    # take GPU memory as needed: Gemma already holds most of the card
+      FLAGS_fraction_of_gpu_memory_to_use: "0.1"
     ports:
       - "127.0.0.1:${OCR_PORT}:8090"
     volumes:
@@ -48,6 +53,20 @@ services:
     command: ["sh", "-c", "uvicorn sieve.api:app --host 127.0.0.1 --port $${API_PORT}"]
     depends_on:
       db: {condition: service_healthy}
+
+  mcp:
+    build: .
+    container_name: sieve-mcp
+    restart: unless-stopped
+    network_mode: host            # reads the Sieve API on localhost; chat front ends connect to MCP_PORT
+    env_file: .env
+    environment:
+      SIEVE_API_URL: http://127.0.0.1:${API_PORT}
+      MCP_HOST: ${MCP_HOST:-127.0.0.1}      # 0.0.0.0 to let a chat app in Docker reach it (then set MCP_API_KEY)
+      MCP_PORT: ${MCP_PORT:-8120}
+    command: ["python", "-m", "sieve.mcp_server"]
+    depends_on:
+      - api
 
   web:
     build: ./web

@@ -95,3 +95,11 @@ def test_start_requires_frozen_lens(session, user):
     rid = PositionService(session, user.id).create("Draft only", JD)["role"]["id"]
     with pytest.raises(runner.IntakeError, match="Freeze"):
         runner.start(session, user.id, rid, "")
+
+
+def test_identity_is_refined_only_from_values_that_look_right():
+    from sieve.intake.extract import refined_identity
+    got = refined_identity({"full name": "  Asha   Rao ", "email": "asha@x.io", "phone": "+91 98765 43210"})
+    assert got == {"name": "Asha Rao", "email": "asha@x.io", "phone": "+91 98765 43210"}
+    assert refined_identity({"full name": "+91-7720047001 | manoj@gmail.com", "email": "not an email", "phone": "12"}) == {}
+    assert refined_identity({"full name": "Senior Information Security Manager and Cloud Architect at a Large Bank"}) == {}

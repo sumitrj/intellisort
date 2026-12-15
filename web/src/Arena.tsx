@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, NewCategory, Proposal, TCategory, TLive, TMatch, TSnapshot, TTurn } from "./api";
+import { HeatResults, LiveLadder, StandingsLive } from "./Standings";
+import { Arena3D, SceneFrame } from "./three/Scene";
 
-type State = { snap: TSnapshot; live: Record<string, TLive> };
+type State = { snap: TSnapshot; live: Record<string, TLive>; tick: number };
 type Ev = { type: string; [k: string]: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const clean = (t: string) => t.replace(/SCORES:.*$/im, "").trim();
@@ -24,7 +26,8 @@ function apply(st: State, e: Ev): State | "reload" {
     case "score": return known(e.match_id) ? upd(e.match_id, (m) => ({ ...m, scores: { ...m.scores, [e.category_id]: { a: e.a, b: e.b, winner: e.winner } } })) : "reload";
     case "match": return known(e.match.id) ? upd(e.match.id, (m) => ({ ...m, ...e.match })) : "reload";
     case "tournament": return { ...st, snap: { ...snap, tournament: { ...snap.tournament, status: e.status, winner_application_id: e.winner_application_id ?? snap.tournament.winner_application_id } } };
-    case "criteria": case "judgement": return "reload";
+    case "standings": return { ...st, tick: st.tick + 1 };   // a match added evidence: the ranking refetches
+    case "stage": case "criteria": case "judgement": return "reload";
     default: return st;
   }
 }
@@ -35,7 +38,7 @@ function useTournament(tid: string) {
   const [nonce, setNonce] = useState(0);
   const ref = useRef<State | null>(null);
   const put = (s: State) => { ref.current = s; setSt(s); };
-  const load = useCallback(async () => { const s = await api.tournament(tid); put({ snap: s, live: s.live }); return s; }, [tid]);
+  const load = useCallback(async () => { const s = await api.tournament(tid); put({ snap: s, live: s.live, tick: (ref.current?.tick ?? 0) + 1 }); return s; }, [tid]);
 
   useEffect(() => {
     let es: EventSource | null = null, dead = false;
@@ -59,7 +62,7 @@ function useTournament(tid: string) {
   return { st, err, reload: load, restart: () => setNonce((n) => n + 1) };
 }
 
-export default function Arena({ tid, roleId }: { tid: string; roleId: string }) {
+export default function Arena({ tid, roleId, base = "tournaments" }: { tid: string; roleId: string; base?: "tournaments" | "compare" | "competitions" }) {
   const { st, err, reload, restart } = useTournament(tid);
   const [sel, setSel] = useState<string | null>(null);
   const [problem, setProblem] = useState("");
@@ -76,7 +79,7 @@ export default function Arena({ tid, roleId }: { tid: string; roleId: string }) 
 
   return (
     <>
-      <a className="muted small" href={`#/p/${roleId}/tournaments`}>← All tournaments</a>
+      <a className="muted small" href={`#/p/${roleId}/${base}`}>← All {base === "compare" ? "comparisons" : base === "competitions" ? "competitions" : "tournaments"}</a>
       <div className="row between">
         <div><h2 style={{ margin: "4px 0" }}>{t.name}</h2>
           <div className="muted small">Started by {t.by}, {when(t.at)} · {snap.entrants.length} candidates · criteria v{t.criteria_version}</div></div>
@@ -86,10 +89,12 @@ export default function Arena({ tid, roleId }: { tid: string; roleId: string }) 
       {(t.status === "interrupted" || t.status === "failed") && <div className="banner error">This tournament stopped before it finished. <button onClick={resume}>Resume</button> Finished matches are kept.</div>}
       {champion && <div className="banner ok"><strong>🏆 {champion.name}</strong> wins the tournament.</div>}
 
+      <StandingsLive tid={tid} tick={st.tick} open={t.kind === "compare" || t.kind === "competition"} />
+      {snap.competition && <HeatResults heats={snap.competition.heats} size={snap.competition.match_size} advance={snap.competition.advance} />}
       <CriteriaCard snap={snap} unapplied={unapplied} reload={reload} />
 
       <div className="arena">
-        <Bracket snap={snap} live={live} selected={match?.id} onSelect={setSel} />
+        <div><LiveLadder tid={tid} tick={st.tick} /><Bracket snap={snap} live={live} selected={match?.id} onSelect={setSel} /></div>
         {match ? <MatchView key={match.id} snap={snap} live={live} match={match} reload={reload} /> : <p className="muted">Waiting for the first match…</p>}
       </div>
     </>
@@ -157,12 +162,12 @@ function Bracket({ snap, live, selected, onSelect }: { snap: TSnapshot; live: Re
   return (
     <aside className="bracket">
       {rounds.map((r) => (
-        <div key={r}><div className="muted small" style={{ margin: "8px 0 4px" }}>{snap.matches.find((m) => m.round === r)?.label}</div>
+        <div key={r}><div className="muted small" style={{ margin: "8px 0 4px" }}>{snap.tournament.kind === "competition" ? `Stage ${r}` : snap.matches.find((m) => m.round === r)?.label}</div>
           {snap.matches.filter((m) => m.round === r).map((m) => (
             <button key={m.id} className={`mcard ${selected === m.id ? "sel" : ""}`} onClick={() => onSelect(m.id)}>
               <span className={m.winner_application_id === m.a.application_id ? "won" : ""}>{m.a.name}{m.a_total != null && <b> {m.a_total}</b>}</span>
               <span className={m.winner_application_id === m.b.application_id ? "won" : ""}>{m.b.name}{m.b_total != null && <b> {m.b_total}</b>}</span>
-              <span className="muted small">{m.state === "live" ? <><span className="livedot" /> {liveIn(m) ? "speaking…" : "live"}</> : m.state === "failed" ? "failed" : m.state === "pending" ? "waiting" : "finished"}</span>
+              <span className="muted small">{snap.tournament.kind === "competition" && m.heat ? `Heat ${m.heat} · ` : ""}{m.state === "live" ? <><span className="livedot" /> {liveIn(m) ? "speaking…" : "live"}</> : m.state === "failed" ? "failed" : m.state === "pending" ? "waiting" : "finished"}</span>
             </button>
           ))}</div>
       ))}
@@ -179,6 +184,7 @@ function MatchView({ snap, live, match, reload }: { snap: TSnapshot; live: Recor
   const turns: (TTurn | (TLive & { live: true }))[] = [...match.turns, ...partial.map((p) => ({ ...p, live: true as const }))].sort((a, b) => a.seq - b.seq);
   const bottom = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
+  const [stage3d, setStage3d] = useState(false);
   useEffect(() => { if (follow) bottom.current?.scrollIntoView({ block: "nearest" }); }, [turns.length, partial.map((p) => p.text.length).join(), follow]);
 
   const judgeLive = (c: TCategory) => partial.find((p) => p.speaker === "judge" && p.category_id === c.id);
@@ -209,7 +215,9 @@ function MatchView({ snap, live, match, reload }: { snap: TSnapshot; live: Recor
         })}
       </div>
 
-      <h3>The match</h3>
+      <div className="row between" style={{ margin: "10px 0 0" }}><h3 style={{ margin: 0 }}>The match</h3>
+        <button onClick={() => setStage3d(!stage3d)}>{stage3d ? "Hide the 3D stage" : "▶ 3D stage"}</button></div>
+      {stage3d && <SceneFrame height={520}><Arena3D snap={snap} live={live} match={match} /></SceneFrame>}
       <div className="transcript" onScroll={(e) => { const el = e.currentTarget; setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 60); }}>
         {turns.length === 0 && <p className="muted small">{match.state === "pending" ? "Waiting for a free judge panel…" : "The commentator is warming up…"}</p>}
         {turns.map((t) => <Turn key={t.id} t={t} match={match} cat={catName(t.category_id)} />)}

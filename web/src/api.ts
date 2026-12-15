@@ -60,6 +60,17 @@ export const api = {
   judge: (matchId: string, body: { pick: string; note?: string; category_id?: string | null }) => call<unknown>("POST", `/matches/${matchId}/judgement`, body),
   proposeCriteria: (tid: string) => call<Proposal>("POST", `/tournaments/${tid}/criteria/propose`),
   reviseCriteria: (tid: string, body: { criteria: string; categories: NewCategory[]; note?: string }) => call<{ version: number; judgements_applied: number }>("PUT", `/tournaments/${tid}/criteria`, body),
+  standings: (tid: string, live = false) => call<Standings>("GET", `/tournaments/${tid}/standings${live ? "?live=true" : ""}`),
+  criteriaLibrary: (id: string) => call<CriteriaSet[]>("GET", `/positions/${id}/criteria-library`),
+  comparePreview: (id: string, body: CompareBody) => call<ComparePreview>("POST", `/positions/${id}/compare/preview`, body),
+  startCompare: (id: string, body: CompareBody) => call<{ id: string }>("POST", `/positions/${id}/compare`, body),
+  competitionPreview: (id: string, body: Partial<CompetitionBody>) => call<CompetitionPreview>("POST", `/positions/${id}/competition/preview`, body),
+  startCompetition: (id: string, body: CompetitionBody) => call<{ id: string }>("POST", `/positions/${id}/competition`, body),
+  results: (tid: string) => call<Results>("GET", `/tournaments/${tid}/results`),
+  headToHead: (tid: string, a: string, b: string) => call<H2H>("GET", `/tournaments/${tid}/headtohead?a=${a}&b=${b}`),
+  exportUrl: (tid: string, format: "xlsx" | "csv", sheet: "leaderboard" | "duels" = "leaderboard") => `${BASE}/tournaments/${tid}/export?format=${format}&sheet=${sheet}`,
+  playDuel: (tid: string, a: string, b: string) => call<{ id: string }>("POST", `/tournaments/${tid}/headtohead/play`, { a, b }),
+  sanity: (tid: string) => call<SanityCheck[]>("GET", `/tournaments/${tid}/sanity`),
   freeze: (id: string) => call<{ version: number }>("POST", `/positions/${id}/freeze`),
 };
 
@@ -119,25 +130,64 @@ export type TSide = { application_id: string; name: string };
 export type TMatch = {
   id: string; round: number; slot: number; label: string; state: "pending" | "live" | "done" | "failed"; criteria_version: number;
   a: TSide; b: TSide; winner_application_id: string | null; a_total: number | null; b_total: number | null; summary: string | null; error: string | null;
-  scores: Record<string, { a: number; b: number; winner: string }>; turns: TTurn[]; judgements: TJudgement[];
+  scores: Record<string, { a: number; b: number; winner: string }>; turns: TTurn[]; judgements: TJudgement[]; heat?: number;
 };
 export type TLive = { id: string; match_id: string; seq: number; speaker: TTurn["speaker"]; category_id: string | null; text: string };
 export type TSnapshot = {
-  tournament: { id: string; name: string; criteria: string; criteria_version: number; exchanges: number; winner_application_id: string | null; status: string; by: string; at: string };
+  tournament: { id: string; name: string; kind: "knockout" | "compare" | "competition"; criteria: string; criteria_version: number; exchanges: number; winner_application_id: string | null; status: string; by: string; at: string };
   categories: Record<string, TCategory[]>; versions: { version: number; criteria: string; note: string | null; by: string; at: string }[];
   entrants: { application_id: string; name: string; seed: number; rank: number | null; tier: string | null }[];
   matches: TMatch[]; live: Record<string, TLive>; seq: number;
+  competition?: { selection: SelectionSpec; match_size: number; advance: number; heats: Heat[] } | null;
 };
-export type TListItem = { id: string; name: string; status: string; at: string; by: string; criteria_version: number; entrants: number; played: number };
+export type TListItem = { id: string; name: string; status: string; at: string; by: string; criteria_version: number; entrants: number; played: number; kind: "knockout" | "compare" | "competition" };
 export type Proposal = { rationale: string; criteria: string; categories: NewCategory[]; from: { criteria: string; categories: NewCategory[]; version: number }; feedback: { id: string; match: string; scope: string; person_picked: string; note: string | null; ai_picked: string | null; ai_scores: string | null }[] };
 
 // True ranking of a set of candidates, built from pairwise matches (Bradley-Terry): see src/sieve/tournament/standings.py
 export type StandingRow = {
   application_id: string; name: string; rank: number; rank_lo: number; rank_hi: number;   // rank_lo..rank_hi: 90% range of the rank
   rating: number; rating_lo: number; rating_hi: number;                                      // Elo-like, 1500 = average; lo..hi is a 90% band
-  wins: number; losses: number; matches: number;
+  wins: number; losses: number; matches: number; playing?: boolean;
 };
 export type Standings = {
   rows: StandingRow[]; known_pairs: number; total_pairs: number; reused_matches: number;
   resolved: boolean; complete: boolean; close_calls: { a: string; b: string; p: number }[]; confidence: number;
+  estimated_new_matches?: number; side_advantage?: number;
 };
+
+export type CriteriaSet = { hash: string; criteria: string; exchanges: number; from: string; categories: NewCategory[] };
+export type CompareBody = { name?: string | null; criteria: string; categories: NewCategory[]; application_ids: string[]; exchanges: number };
+export type ComparePreview = Standings & { estimated_new_matches: number; budget: number; side_advantage: number };
+
+export type SelectionRule = { param: string; op: string; value: string | number | string[] };
+export type SelectionSpec = { tiers: string[]; top: number | null; clear_only: boolean; rules: SelectionRule[]; include: string[]; exclude: string[] };
+export type SelRow = { application_id: string; name: string; rank: number | null; tier: string; clear: boolean; why: string[] };
+export type PlanStage = { stage: number; entering: number; heats: number[]; final: boolean; advance: number; duels: number };
+export type CompetitionPreview = { selected: SelRow[]; excluded: SelRow[]; plan: PlanStage[]; total_duels: number; cached_duels: number; minutes: number; clear_total: number; pool_total: number };
+export type CompetitionBody = { name?: string | null; selection: SelectionSpec; match_size: number; advance: number; criteria: string; categories: NewCategory[]; exchanges: number };
+export type Heat = { stage: number; heat: number; rows: { application_id: string; name: string; heat_rank: number; rating: number; advanced: boolean }[] };
+
+// Results of a tournament: graded leaderboard, and the reasons behind a head-to-head (src/sieve/tournament/export.py)
+export type GradeRow = {
+  place: number; application_id: string; name: string; grade: string; result: string; wins: number; losses: number; duels: number;
+  win_rate: number | null; avg_for: number | null; avg_against: number | null; rating: number | null; rating_lo: number | null; rating_hi: number | null;
+  seed: number; prior_rank: number | null; tier: string | null; exit_stage: number | null; profile: Record<string, number>;
+};
+export type Results = {
+  tournament: { id: string; name: string; kind: string; criteria: string; status: string; winner: string | null; entrants: { application_id: string; name: string; seed: number; rank: number | null; tier: string | null }[] };
+  rows: GradeRow[]; duel_count: number; categories: { name: string; weight: number }[]; met: [string, string][]; grades: { grade: string; meaning: string }[];
+};
+export type H2HDuel = {
+  match_id: string; label: string; a_total: number; b_total: number; margin: number; winner: string | null;
+  categories: { category: string; weight: number; a: number; b: number }[]; biggest_swing: string | null; summary: string | null;
+  turns: { seq: number; speaker: string; category: string | null; text: string; quotes_total: number; quotes_verified: number }[];
+  a_won_categories: number; b_won_categories: number;
+};
+export type H2H = {
+  a: { id: string; name: string }; b: { id: string; name: string };
+  model: { rating_gap: number; p_a_beats_b: number; a_rating?: number | null; b_rating?: number | null };
+  kind: "direct" | "profile" | "model"; verdict: string; can_play: boolean; duels?: H2HDuel[]; ahead?: string;
+  profile?: { a_duels: number; b_duels: number; categories: { category: string; weight: number; a: number | null; b: number | null }[] };
+  evidence?: { who: string; name: string; category: string; score: number; match: string; text: string }[];
+};
+export type SanityCheck = { check: string; ok: boolean; detail: string };

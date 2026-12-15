@@ -8,6 +8,7 @@ export default function Home() {
   const [jd, setJd] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [q, setQ] = useState("");
 
   useEffect(() => { api.list().then(setRoles).catch((e) => setErr(e.message)); }, []);
 
@@ -37,11 +38,12 @@ export default function Home() {
           </div>
         </section>
       )}
+      {roles && roles.length > 3 && <input className="search" placeholder="Search positions…" value={q} onChange={(e) => setQ(e.target.value)} />}
       {roles === null && !err && <p className="muted">Loading…</p>}
       {roles?.length === 0 && !creating && <p className="muted">No positions yet. Create the first one.</p>}
       <div className="list">
-        {roles?.map((r) => (
-          <a key={r.id} className="card link" href={`#/p/${r.id}/details`}>
+        {roles?.filter((r) => !q.trim() || r.title.toLowerCase().includes(q.trim().toLowerCase())).map((r) => (
+          <a key={r.id} className="card link" href={`#/p/${r.id}/browse`}>
             <div>
               <strong>{r.title}</strong>
               <div className="muted small">Created {new Date(r.created_at).toLocaleDateString()}</div>

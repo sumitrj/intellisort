@@ -34,6 +34,16 @@ _active: dict[str, Future] = {}
 _stop: dict[str, threading.Event] = {}   # set = finish what is running, take nothing new
 
 
+_readers_pool: ThreadPoolExecutor | None = None
+
+
+def _readers() -> ThreadPoolExecutor:
+    global _readers_pool
+    if _readers_pool is None:
+        _readers_pool = ThreadPoolExecutor(max_workers=get_settings().read_concurrency)
+    return _readers_pool
+
+
 def _workers() -> ThreadPoolExecutor:
     global _pool
     if _pool is None:
@@ -79,9 +89,18 @@ def pause(session: Session, actor, role_id) -> dict:
 
 
 def _run_batch(source, actor, role_id, lens_id, batch_id, runs, files, stop):
+    """Three bulk passes instead of one pass per CV: (1) read and OCR every file, many at once, with no model in the
+    way; (2) the model picks out details for every candidate; (3) the model double-checks every candidate. The OCR
+    is finished before the model starts, so the two never fight over the GPU, and the model works through its
+    queue back to back."""
     ok = True
     try:
-        list(_workers().map(lambda f: _process(source, actor, role_id, lens_id, batch_id, runs, f, stop), files))
+        found = list(_readers().map(lambda f: _read_file(source, actor, role_id, batch_id, runs, f, stop), files))
+        apps = list({a: f.name for a, f in zip(found, files, strict=True) if a}.items())        # one entry per candidate, however many copies
+        for stage in ("details", "check"):
+            if stop.is_set():
+                break
+            list(_workers().map(lambda x, st=stage: _model_step(actor, lens_id, runs, st, x[0], x[1], stop), apps))
     except Exception:  # noqa: BLE001
         ok = False
     finally:
@@ -100,37 +119,60 @@ def _run_batch(source, actor, role_id, lens_id, batch_id, runs, files, stop):
             ses.commit()
 
 
-def _process(source: Source, actor, role_id, lens_id, batch_id, runs, f: SourceFile, stop: threading.Event):
-    step, app_id = "read", None
+_digest_locks: dict[str, threading.Lock] = {}
+_digest_guard = threading.Lock()
+
+
+def _digest_lock(digest: str) -> threading.Lock:
+    with _digest_guard:
+        return _digest_locks.setdefault(digest, threading.Lock())
+
+
+def _record_failure(actor, runs, step: str, app_id, ref: str, why: str) -> None:
+    with Session(get_engine()) as ses:
+        s = lambda t: service_for(t, ses, actor)
+        item = s("run_item").create(stage_run_id=runs[step], application_id=app_id, inputs_hash=ref, state="failed", attempts=1)
+        s("flag").create(run_item_id=item.id, reason=why[:400])
+        ses.commit()
+
+
+def _read_file(source: Source, actor, role_id, batch_id, runs, f: SourceFile, stop: threading.Event):
+    """Pass 1: one file -> candidate, document and application (text layer, or OCR for scans). Returns the application
+    id, or None when the file could not be read (recorded as a to-do) or the run was paused."""
+    if stop.is_set():
+        return None
+    try:
+        data = source.read(f)
+        digest = hashlib.sha256(data).hexdigest()
+        with _digest_lock(digest), Session(get_engine()) as ses:      # identical copies are read once, one after the other
+            s = lambda t: service_for(t, ses, actor)
+            app, how = read_one(ses, actor, role_id, batch_id, f, data)
+            if not s("run_item").list(stage_run_id=runs["read"], application_id=app.id):
+                s("run_item").create(stage_run_id=runs["read"], application_id=app.id, state="done", inputs_hash=digest,
+                                     attempts=0 if how == "known" else 1)
+            ses.commit()
+            return app.id
+    except Exception as e:  # noqa: BLE001  one bad CV never stops the batch
+        _record_failure(actor, runs, "read", None, f.ref, f"{f.name}: read failed - {e}")
+        return None
+
+
+def _model_step(actor, lens_id, runs, stage: str, app_id, name: str, stop: threading.Event) -> None:
+    """Passes 2 and 3: one candidate through the model, for details or for the double-check."""
     if stop.is_set():
         return
     try:
-        data = source.read(f)
         with Session(get_engine()) as ses:
             s = lambda t: service_for(t, ses, actor)
-            app, how = read_one(ses, actor, role_id, batch_id, f, data)
-            app_id = app.id
-            s("run_item").create(stage_run_id=runs["read"], application_id=app.id, state="done",
-                                 inputs_hash=hashlib.sha256(data).hexdigest(), attempts=0 if how == "known" else 1)
+            app, lens = s("application").get(app_id), s("lens_version").get(lens_id)
+            if stage == "details":
+                extract_application(ses, actor, runs["details"], lens, lens_groups(ses, actor, lens), app)
+            else:
+                check_application(ses, actor, runs["check"], lens, app)
             ses.commit()
-            if stop.is_set():          # paused between steps: the next run picks this CV up from here
-                return
-            lens, groups = s("lens_version").get(lens_id), lens_groups(ses, actor, s("lens_version").get(lens_id))
-            step = "details"
-            extract_application(ses, actor, runs["details"], lens, groups, app)
-            ses.commit()
-            if stop.is_set():
-                return
-            step = "check"
-            check_application(ses, actor, runs["check"], lens, app)
-            ses.commit()
-    except Exception as e:  # noqa: BLE001  one bad CV never stops the batch
-        with Session(get_engine()) as ses:
-            s = lambda t: service_for(t, ses, actor)
-            item = s("run_item").create(stage_run_id=runs[step], application_id=app_id, inputs_hash=f.ref,
-                                        state="failed", attempts=1)
-            s("flag").create(run_item_id=item.id, reason=f"{f.name}: {step.replace('details', 'picking out details')} failed - {e}"[:400])
-            ses.commit()
+    except Exception as e:  # noqa: BLE001
+        label = "picking out details" if stage == "details" else "double-check"
+        _record_failure(actor, runs, stage, app_id, str(app_id), f"{name}: {label} failed - {e}")
 
 
 def progress(session: Session, role_id) -> dict:

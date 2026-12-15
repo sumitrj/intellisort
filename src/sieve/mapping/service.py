@@ -83,10 +83,11 @@ def build(session, actor, role_id, force: bool = False) -> dict:
     for c, members in groups.items():
         cl = s("cluster").create(stage_run_id=run.id, label=described[c]["label"], terms=res.terms[c],
                                  description=described[c]["description"],
-                                 x=float(res.xy[members, 0].mean()), y=float(res.xy[members, 1].mean()))
+                                 x=float(res.xyz[members, 0].mean()), y=float(res.xyz[members, 1].mean()),
+                                 z=float(res.xyz[members, 2].mean()))
         for i in members:
             s("cluster_member").create(cluster_id=cl.id, application_id=pool[i]["id"],
-                                       x=float(res.xy[i, 0]), y=float(res.xy[i, 1]))
+                                       x=float(res.xyz[i, 0]), y=float(res.xyz[i, 1]), z=float(res.xyz[i, 2]))
     finish(session, actor, item, False)
     s("stage_run").update(run.id, state="done")
     return {"built": True, "clusters": len(groups), "candidates": len(pool)}
@@ -126,10 +127,10 @@ def view(session, actor, role_id) -> dict:
                 years.append(y)
             if c and org_col and (o := (c["values"].get(org_col) or {}).get("value")):
                 orgs[str(o)] += 1
-            points.append({"application_id": aid, "name": name, "x": m.x, "y": m.y, "cluster_id": str(cl.id),
+            points.append({"application_id": aid, "name": name, "x": m.x, "y": m.y, "z": m.z, "cluster_id": str(cl.id),
                            "tier": tier, "rank": r["rank"] if r else None})
         clusters.append({"id": str(cl.id), "label": cl.label, "description": cl.description, "terms": cl.terms,
-                         "size": len(members), "x": cl.x, "y": cl.y, "tiers": dict(mix),
+                         "size": len(members), "x": cl.x, "y": cl.y, "z": cl.z, "tiers": dict(mix),
                          "avg_years": round(sum(years) / len(years), 1) if years else None,
                          "top_employer": orgs.most_common(1)[0][0] if orgs else None, "members": sorted(names)})
     clusters.sort(key=lambda c: -c["size"])

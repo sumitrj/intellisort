@@ -25,7 +25,7 @@ def test_clusters_follow_themes_and_layout_is_bounded():
     assert len(set(res.labels)) == 3
     for theme in range(3):                               # each theme lands wholly in one group
         assert len(set(res.labels[theme * 6:(theme + 1) * 6])) == 1
-    assert res.xy.min() >= 0 and res.xy.max() <= 1 and res.xy.shape == (18, 2)
+    assert res.xyz.min() >= 0 and res.xyz.max() <= 1 and res.xyz.shape == (18, 3)
     soc_group = int(res.labels[6])
     assert {"splunk", "siem"} & set(res.terms[soc_group])    # the terms say what sets the group apart
 
@@ -69,7 +69,7 @@ def test_build_view_rename_and_staleness(session, user, pool, monkeypatch):
     v = service.view(session, user.id, rid)
     assert v["state"] == "ready" and len(v["points"]) == 6 and {c["size"] for c in v["clusters"]} == {3}
     assert {c["label"] for c in v["clusters"]} == {"Cloud people", "SOC people"}
-    assert all(0 <= p["x"] <= 1 and p["tier"] == "unranked" for p in v["points"])
+    assert all(0 <= p["x"] <= 1 and 0 <= p["z"] <= 1 and p["tier"] == "unranked" for p in v["points"])
 
     service.rename(session, user.id, v["clusters"][0]["id"], "  Blue team  ")
     assert "Blue team" in {c["label"] for c in service.view(session, user.id, rid)["clusters"]}

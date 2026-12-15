@@ -7,7 +7,7 @@ from sqlalchemy import JSON
 from sieve.config import get_settings
 from sieve.intake.chunks import Found, merge, part_label, split_chunks
 from sieve.intake.stage import begin, finish
-from sieve.llm import complete_json
+from sieve.llm import complete_json_fast as complete_json
 from sieve.services import service_for
 
 SYSTEM = (
@@ -48,8 +48,29 @@ def call_llm(markdown: str, params: list, part: tuple[int, int] | None = None) -
                         for p in params)
     where = (f"This is part {part[0] + 1} of {part[1]} of a long CV. Extract only what THIS part states; "
              "use null for anything that is not in this part.\n\n") if part and part[1] > 1 else ""
-    return complete_json(SYSTEM, f"{where}Details to extract:\n{listing}\n\nCV:\n{markdown}", _schema(params),
-                         "extract")
+    # the CV comes first and the (short) list of details last: the next group of details over the same CV then
+    # shares the whole CV prefix in the server's prompt cache
+    return complete_json(SYSTEM, f"{where}CV:\n{markdown}\n\nDetails to extract:\n{listing}", _schema(params), "extract")
+
+
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def refined_identity(values: dict[str, object]) -> dict:
+    """Name, email and phone as the details step read them (keyed by lower-case detail name). The first pass of the
+    reader only guesses (first line, first address); a value the model found with a verified quote is better.
+    Anything that does not look right is left out, so a bad read never overwrites a good guess."""
+    out: dict = {}
+    name = values.get("full name")
+    if isinstance(name, str) and 3 <= len(name.strip()) <= 80 and not re.search(r"[0-9@/\\]", name) and len(name.split()) <= 6:
+        out["name"] = " ".join(name.split())
+    email = values.get("email")
+    if isinstance(email, str) and EMAIL.match(email.strip()):
+        out["email"] = email.strip()
+    phone = values.get("phone")
+    if isinstance(phone, str) and len(re.sub(r"\D", "", phone)) >= 8:
+        out["phone"] = phone.strip()
+    return out
 
 
 def lens_groups(session, actor, lens) -> list[list]:
@@ -112,5 +133,10 @@ def extract_application(session, actor, run_id, lens, groups, app) -> str:
             flagged += 1
         s("result").create(run_item_id=item.id, parameter_version_id=p.id, document_version_id=dv.id, kind="value",
                            value=value, evidence_quote=quote, inputs_hash=item.inputs_hash)
+    known = {p.name.casefold(): merge(p.type, found[p.id])[0] for p in params_all if found[p.id]}
+    better = refined_identity(known)
+    cv = s("candidate_version").latest(app.candidate_id)
+    if better and any(getattr(cv, k, None) != v for k, v in better.items()):
+        s("candidate_version").create(app.candidate_id, **{"name": cv.name, "email": cv.email, "phone": cv.phone, **better})
     finish(session, actor, item, bool(flagged))
     return "flagged" if flagged else "done"

@@ -320,13 +320,15 @@ CREATE TABLE cluster (
     description  text,
     terms        jsonb NOT NULL DEFAULT '[]',          -- what sets the group apart
     x            real,
-    y            real
+    y            real,
+    z            real
 );
 CREATE TABLE cluster_member (
     cluster_id     uuid NOT NULL REFERENCES cluster(id),
     application_id uuid NOT NULL REFERENCES application(id),
     x              real,
     y              real,
+    z              real,
     fit_tier       text,
     PRIMARY KEY (cluster_id, application_id)
 );
@@ -338,6 +340,10 @@ CREATE TABLE tournament (
     name                  text NOT NULL,
     criteria              text NOT NULL,                 -- what should decide between the CVs, in the user's words
     criteria_version      int  NOT NULL DEFAULT 1,       -- current version; history in tournament_criteria_version
+    kind                  text NOT NULL DEFAULT 'knockout' CHECK (kind IN ('knockout', 'compare', 'competition')),
+    selection             jsonb NOT NULL DEFAULT '{}',           -- competition: the host's entry rules, as written
+    match_size            int  NOT NULL DEFAULT 2 CHECK (match_size BETWEEN 2 AND 6),   -- candidates per match group
+    advance               int  NOT NULL DEFAULT 1 CHECK (advance >= 1),                 -- how many go through from each group
     exchanges             int  NOT NULL DEFAULT 1 CHECK (exchanges BETWEEN 1 AND 3),
     status                tournament_status NOT NULL DEFAULT 'draft',
     winner_application_id uuid REFERENCES application(id),
@@ -371,7 +377,11 @@ CREATE TABLE tournament_match (
     round                 int  NOT NULL,
     slot                  int  NOT NULL,
     label                 text NOT NULL,
+    heat                  int  NOT NULL DEFAULT 0,       -- which match group of its stage (round)
     criteria_version      int  NOT NULL DEFAULT 1,       -- judged under this version, and keeps it
+    criteria_hash         text NOT NULL DEFAULT '',      -- cache key: same fingerprint + same CVs = reusable result
+    a_doc_hash            text NOT NULL DEFAULT '',      -- the CVs as they were when it was played
+    b_doc_hash            text NOT NULL DEFAULT '',
     a_application_id      uuid NOT NULL REFERENCES application(id),
     b_application_id      uuid NOT NULL REFERENCES application(id),
     state                 match_state NOT NULL DEFAULT 'pending',
@@ -415,6 +425,7 @@ CREATE TABLE tournament_criteria_version (
     version       int  NOT NULL,
     criteria      text NOT NULL,
     note          text,                                  -- why it changed (the judgement it came from, or 'created')
+    criteria_hash text NOT NULL DEFAULT '',              -- fingerprint of criteria + categories + exchanges (the cache key)
     created_by    uuid REFERENCES app_user(id),
     created_at    timestamptz NOT NULL DEFAULT now(),
     UNIQUE (tournament_id, version)
@@ -431,6 +442,29 @@ CREATE TABLE tournament_judgement (
     user_id            uuid NOT NULL REFERENCES app_user(id),
     created_at         timestamptz NOT NULL DEFAULT now(),
     applied_in_version int
+);
+
+CREATE INDEX tournament_match_cache_idx ON tournament_match (criteria_hash) WHERE state = 'done';
+
+-- Matches a comparison uses but did not play itself (preloaded from earlier tournaments).
+CREATE TABLE comparison_match (
+    tournament_id uuid NOT NULL REFERENCES tournament(id),
+    match_id      uuid NOT NULL REFERENCES tournament_match(id),
+    reused        boolean NOT NULL DEFAULT true,
+    PRIMARY KEY (tournament_id, match_id)
+);
+
+
+-- Who was in which match group, how they placed, and who went through. Rewritten when a stage is (re)computed.
+CREATE TABLE competition_heat (
+    tournament_id  uuid NOT NULL REFERENCES tournament(id),
+    stage          int  NOT NULL,
+    heat           int  NOT NULL,
+    application_id uuid NOT NULL REFERENCES application(id),
+    heat_rank      int  NOT NULL,
+    rating         real NOT NULL,
+    advanced       boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (tournament_id, stage, application_id)
 );
 
 -- ───────────── audit ─────────────

@@ -1,11 +1,11 @@
 import json
 
 from fastapi import APIRouter, Depends, Header, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from sieve.deps import actor_id, get_session
-from sieve.tournament import service
+from sieve.tournament import compare, compete, export, service
 
 router = APIRouter(tags=["tournaments"])
 
@@ -105,3 +105,118 @@ def propose(tid: str, session=Depends(get_session), actor=Depends(actor_id)):
 @router.put("/tournaments/{tid}/criteria")
 def revise(tid: str, body: Revision, session=Depends(get_session), actor=Depends(actor_id)):
     return service.apply_revision(session, actor, tid, body.criteria, [c.model_dump() for c in body.categories], body.note)
+
+
+class Compare(BaseModel):
+    name: str | None = None
+    criteria: str
+    categories: list[Category]
+    application_ids: list[str]
+    exchanges: int = Field(default=1, ge=1, le=3)
+
+
+@router.get("/tournaments/{tid}/standings")
+def standings(tid: str, live: bool = False, session=Depends(get_session), actor=Depends(actor_id)):
+    return compare.standings(session, actor, tid, live)
+
+
+@router.get("/positions/{role_id}/criteria-library")
+def criteria_library(role_id: str, session=Depends(get_session)):
+    return compare.criteria_library(session, role_id)
+
+
+@router.post("/positions/{role_id}/compare/preview")
+def compare_preview(role_id: str, body: Compare, session=Depends(get_session), actor=Depends(actor_id)):
+    return compare.preview(session, actor, role_id, body.application_ids, body.criteria,
+                           [c.model_dump() for c in body.categories], body.exchanges)
+
+
+@router.post("/positions/{role_id}/compare", status_code=201)
+def compare_start(role_id: str, body: Compare, session=Depends(get_session), actor=Depends(actor_id)):
+    tid = compare.create(session, actor, role_id, body.name, body.criteria, [c.model_dump() for c in body.categories],
+                         body.application_ids, body.exchanges)
+    session.commit()
+    service.start(session, actor, tid)
+    return {"id": tid}
+
+
+class Rule(BaseModel):
+    param: str
+    op: str
+    value: float | str | list[str]
+
+
+class Selection(BaseModel):
+    tiers: list[str] = []
+    top: int | None = None
+    rules: list[Rule] = []
+    include: list[str] = []
+    exclude: list[str] = []
+
+
+class CompetitionPreview(BaseModel):
+    selection: Selection = Selection()
+    match_size: int = Field(default=2, ge=2, le=6)
+    advance: int = Field(default=1, ge=1, le=5)
+    criteria: str = ""
+    categories: list[Category] = []
+    exchanges: int = Field(default=1, ge=1, le=3)
+
+
+class CompetitionBody(CompetitionPreview):
+    name: str | None = None
+    criteria: str
+    categories: list[Category]
+
+
+@router.post("/positions/{role_id}/competition/preview")
+def competition_preview(role_id: str, body: CompetitionPreview, session=Depends(get_session), actor=Depends(actor_id)):
+    return compete.preview(session, actor, role_id, body.selection.model_dump(), body.match_size, body.advance, body.criteria,
+                           [c.model_dump() for c in body.categories], body.exchanges)
+
+
+@router.post("/positions/{role_id}/competition", status_code=201)
+def competition_start(role_id: str, body: CompetitionBody, session=Depends(get_session), actor=Depends(actor_id)):
+    tid = compete.create(session, actor, role_id, body.name, body.selection.model_dump(), body.match_size, body.advance,
+                         body.criteria, [c.model_dump() for c in body.categories], body.exchanges)
+    session.commit()
+    service.start(session, actor, tid)
+    return {"id": tid}
+
+
+@router.get("/tournaments/{tid}/results")
+def results(tid: str, session=Depends(get_session), actor=Depends(actor_id)):
+    return export.leaderboard(session, actor, tid)
+
+
+@router.get("/tournaments/{tid}/headtohead")
+def headtohead(tid: str, a: str, b: str, session=Depends(get_session), actor=Depends(actor_id)):
+    return export.headtohead(session, actor, tid, a, b)
+
+
+@router.get("/tournaments/{tid}/export")
+def download(tid: str, format: str = "xlsx", sheet: str = "leaderboard", session=Depends(get_session), actor=Depends(actor_id)):
+    if format == "csv":
+        return Response(export.csv_text(session, actor, tid, sheet), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="tournament_{sheet}.csv"'})
+    return Response(export.xlsx(session, actor, tid),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="tournament_results.xlsx"'})
+
+
+class DuelPair(BaseModel):
+    a: str
+    b: str
+
+
+@router.post("/tournaments/{tid}/headtohead/play", status_code=201)
+def play_pair(tid: str, body: DuelPair, session=Depends(get_session), actor=Depends(actor_id)):
+    new = export.play_duel(session, actor, tid, body.a, body.b)
+    session.commit()
+    service.start(session, actor, new)
+    return {"id": new}
+
+
+@router.get("/tournaments/{tid}/sanity")
+def sanity(tid: str, session=Depends(get_session), actor=Depends(actor_id)):
+    return export.sanity(session, actor, tid)
